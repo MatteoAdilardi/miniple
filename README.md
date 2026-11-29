@@ -8,7 +8,7 @@ Build and test an improvement to a **146,496,016-parameter language model** on *
 
 Get the source from the public [spindro/miniple-challenge repository](https://github.com/spindro/miniple-challenge) and the optional checkpoints from [release v1.0](https://github.com/spindro/miniple-challenge/releases/tag/v1.0). The source checkout includes code, documents, historical results, and the **frozen validation file and tokenizer**. The two full training checkpoints are separate release assets. **Scratch training needs neither checkpoint.** Training data is reconstructed locally and is not distributed.
 
-Start with **source release v1.0.2** and follow [the installation guide](docs/SETUP.md): create the environment, verify the bundled references, prepare the training data, and launch your first experiment. The supplied requirements include the verified data-preparation dependency, `datasets==5.0.1`.
+Start with **source release v1.0.2** and follow [the installation guide](docs/SETUP.md): create the environment, verify the bundled references, prepare the training data, and launch your first experiment. `uv.lock` pins the verified data-preparation dependency, `datasets==5.0.1`.
 
 Follow [the download and distribution guide](docs/DISTRIBUTION.md). No GitHub account or invitation is required to download the public assignment. Download only what your experiment uses:
 
