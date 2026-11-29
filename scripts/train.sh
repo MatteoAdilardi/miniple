@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Default 3B-token single-GPU recipe, initialized from scratch. Pass --resume PATH to continue a checkpoint.
+# Default 3B-token single-GPU recipe. Use STOP_AFTER_UPDATES to pause, --resume PATH to continue.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 python_bin="${PYTHON:-$PWD/.venv/bin/python}"
@@ -10,6 +10,16 @@ stage1_tokens="${STAGE1_TOKENS:-2100000000}"
 decay_tokens="${DECAY_TOKENS:-900000000}"
 mix_start_tokens="${MIX_START_TOKENS:-1500000000}"
 warmup_tokens="${WARMUP_TOKENS:-10000000}"
+stop_args=()
+end_status=complete
+if [[ -n "${STOP_AFTER_UPDATES:-}" ]]; then
+  if [[ ! "$STOP_AFTER_UPDATES" =~ ^0*[1-9][0-9]*$ ]]; then
+    echo "STOP_AFTER_UPDATES must be a positive integer" >&2
+    exit 2
+  fi
+  stop_args=(--stop-after-updates "$STOP_AFTER_UPDATES")
+  end_status=paused
+fi
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
 export TORCHINDUCTOR_COMPILE_THREADS="${TORCHINDUCTOR_COMPILE_THREADS:-4}"
 export PYTHONUNBUFFERED=1
@@ -68,5 +78,5 @@ printf '%s\n' training >"$out_dir/status"
   --sampled-softmax pr360 --full-softmax-at-decay \
   --compile --compile-mode max-autotune-no-cudagraphs \
   --log-interval 10 --eval-interval 250 --eval-sequences 128 --save-interval 1000 --seed 1337 \
-  "$@" 2>&1 | tee -a "$out_dir/train.log"
-printf '%s\n' complete >"$out_dir/status"
+  "${stop_args[@]}" "$@" 2>&1 | tee -a "$out_dir/train.log"
+printf '%s\n' "$end_status" >"$out_dir/status"
