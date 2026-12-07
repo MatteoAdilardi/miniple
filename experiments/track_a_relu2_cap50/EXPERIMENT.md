@@ -4,7 +4,7 @@
 
 - Experiment ID: `track-a-relu2-cap50-pilot`
 - Date: 2026-12-07 (Europe/Rome)
-- Status: PILOT AUTHORIZED; CUDA probes and matched 250-update runs in progress
+- Status: STOCK COMPLETE; cap50 run in progress
 - Experiment branch: `madilardi/dev_relu2-clamp`
 - Base branch: `madilardi/dev`
 - Base commit SHA: `01d09ab612d637fa39cc48d17b1344519b886582`
@@ -155,13 +155,21 @@ For both panels (`0 1 2 3` and `100256 100257 100258 100259`), the probe records
 - Remote root: `/workspace/miniple-relu2-cap50`. Source bundle HEAD `3f086a642a941c7a5bf896a67082886b1cc4eccb`; worktree patch SHA256 is the empty-file digest `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`. Source tarball SHA256: `7d325cb1b64ed49f58a8eacf9479bae651160ae09d8b05d5fe5392830b72f186`.
 - Data: the four training-stream hashes, metadata, data tokenizer/validation, and bundled frozen tokenizer/validation all passed the transferred SHA256 manifest. The 3B checkpoint was omitted because both arms start from random initialization. The remote container image digest was not available from the instance listing; only the image tag is recorded.
 - Environment measured during the preflight: uv 0.13.5; managed Python 3.12.15; PyTorch 2.8.0+cu128; CUDA runtime 12.8; FlashAttention 2.8.3.post1; Liger 0.8.4; RTX 3090 UUID `GPU-d160c5f5-3d16-e8ee-96c9-35826c09c0f9`, driver 610.57.04, 24,576 MiB VRAM. Provider listing reported 16 vCPUs; container quota was 1,536,000/100,000 (15.36 CPUs), while `nproc` exposed 128 host logical CPUs. At final inspection, 79 GiB disk was free and no GPU compute process or training output directory existed.
-- The preflight used `nvidia-smi` inventory, `torch.cuda.is_available()`, and a CPU-only FlashAttention import. After the user's follow-up authorization, a fresh pre-run check found the allocated RTX 3090 idle (1 MiB used, 0% utilization, no compute process), the corpus present, and both pilot output directories absent. CUDA probes and the two bounded runs are now in progress.
+- The preflight used `nvidia-smi` inventory, `torch.cuda.is_available()`, and a CPU-only FlashAttention import. After the user's follow-up authorization, a fresh pre-run check found the allocated RTX 3090 idle (1 MiB used, 0% utilization, no compute process), the corpus present, and both pilot output directories absent. Initialization probes completed; the stock arm is paused at update 250 with its checkpoint probe complete; cap50 is in progress.
 - Local evidence copy: `runs/relu2_cap50_remote_preflight/`; its `SHA256SUMS` verifies all copied artifacts. Remote preflight logs remain under `runs/track_a_remote_preflight/`.
 - Output, diagnostic reports, logs and checkpoints stay under ignored `runs/` paths and are not committed.
 
 ## 11. Results
 
-Pilot measurements are in progress. Update counts, throughput, validation CE, probe reports, checkpoint hashes, and final run status remain PENDING until verified from the remote artifacts.
+Stock arm (`runs/relu2_cap50_stock_s1337`):
+
+- Status: `paused` at exactly 250 updates; 40,960,000 target-token exposures; full-vocabulary frozen validation ran over 128 sequences.
+- Update-250 training loss: 5.1163; pre-clipping grad norm: 0.34; final validation CE: 5.436930641531944 nats; perplexity: 229.73595817716037.
+- Stable logged throughput: 24,650 tokens/s; peak memory: 19.17 GiB allocated / 19.39 GiB reserved. Total start-to-pause wall time was about 34m05s, including cold compilation/autotuning, validation and checkpointing; the first-step throughput includes compilation and is not used as the steady rate.
+- Checkpoint SHA256: `f1d55441671a4034fe25b51b8dd74ae461432d4989583080fb6f7ab3af52c3e8`.
+- Matched BF16 CUDA FFN checkpoint probe completed on both fixed panels; report SHA256: `1fe0c3400d1c0e55a5885730126fb00884ef22d01d21574b84a7cf95d9f96e52`.
+
+Initialization probes completed for stock and cap50 in BF16 on both fixed panels. The cap50 training arm and its update-250 validation, checkpoint and probe remain PENDING.
 
 Remote preflight on 2026-12-07 (Vast.ai instance `64575398`):
 
