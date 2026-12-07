@@ -4,7 +4,7 @@
 
 - Experiment ID: `track-a-relu2-cap50-pilot`
 - Date: 2026-12-07 (Europe/Rome)
-- Status: BLOCKED pending usable SSH authentication and an explicit total compute cap; no training or GPU work has run in this task
+- Status: REMOTE PREFLIGHT COMPLETE; training and GPU probes await explicit user authorization
 - Experiment branch: `madilardi/dev_relu2-clamp`
 - Base branch: `madilardi/dev`
 - Base commit SHA: `01d09ab612d637fa39cc48d17b1344519b886582`
@@ -12,7 +12,7 @@
 - Related task or specification: user request dated 2026-12-07; Track A
 - Experiment worktree: `C:\Users\adila\AppData\Local\Temp\relu2-cap50`
 - Initial primary workspace and base state: clean on `madilardi/dev`; local base matched `origin/madilardi/dev` (0 ahead, 0 behind); preserved
-- Authorization: the user's 2026-12-07 handoff explicitly requests this agent to execute the stock and cap50 pilot, each capped at 250 updates, on the user's already-rented GPU. The user identified Vast.ai instance `64575398` at `$0.2344/hour`. No full-budget run, threshold change, new GPU provisioning/rental, checkpoint/data downloads, merge, or integration is authorized. Execution is pending usable SSH authentication and a total GPU-hour or cost cap.
+- Authorization: the user authorized transfer of the experiment source and verified corpus plus remote conformity checks on the already-rented Vast.ai instance `64575398` at `$0.2344/hour`. The user explicitly instructed not to start training without further authorization. No training, FFN GPU probes, full-budget run, threshold change, new GPU provisioning/rental, checkpoint download, merge, or integration is authorized by this step.
 
 ## 1. Objective
 
@@ -89,7 +89,7 @@ Applying `min(ReLU(x) ** 2, 50)` after the square will bound the positive activa
 
 ## 8. Configuration and reproduction
 
-The commands below assume the repository's documented Linux/NVIDIA environment, an already prepared and validated corpus, and the user's allocated single GPU. Run from the experiment worktree root. Set `DATA_DIR` to the one shared corpus directory (default: `data/ultrafineweb_3b`); the corpus is not copied into this worktree. Execution is currently blocked pending SSH authentication and a total compute cap.
+The commands below assume the repository's documented Linux/NVIDIA environment, an already prepared and validated corpus, and the user's allocated single GPU. The preflight source and shared corpus are staged at `/workspace/miniple-relu2-cap50` on Vast.ai. Run commands that allocate CUDA or start training only after explicit user authorization; the current request stopped after CPU conformity checks.
 
 ```bash
 # Set this to the existing prepared corpus on the execution host if it is outside the worktree.
@@ -147,16 +147,31 @@ For both panels (`0 1 2 3` and `100256 100257 100258 100259`), the probe records
 
 ## 10. Environment and resource limits
 
-- Authorized now: execute one stock run and one cap50 run on the user's existing Vast.ai instance, with an absolute 250-update stop for each; no new rental/provisioning.
-- Not authorized: any run beyond 250 updates per arm, the full token budget, a changed threshold, or a new GPU rental/provision.
-- User-reported allocation: Vast.ai instance `64575398`, one RTX 3090, `$0.2344/hour`. Vast.ai read returned status `running` and image `pytorch/pytorch:2.8.0-cuda12.8-cudnn9-devel`.
-- Access check: SSH to `ssh3.vast.ai:35758` returned `Permission denied (publickey)`; `ssh-add -l` reported no available agent. No password was requested or used. Read-only `vastai execute 64575398 'ls -la /workspace'` returned HTTP 400 because that command is available only on stopped instances, so no remote files were inspected. The user's total GPU-hour/cost cap remains unspecified. No training/CUDA process has been started.
-- GPU/software requirement: the documented single RTX 3090 24 GB with Python 3.12, PyTorch 2.8/CUDA 12.8, FlashAttention 2.8.3.post1, and Liger 0.8.4. Runtime, memory headroom, and GPU-hours for this 250-update pair remain unverified.
+- Authorized now: source/corpus transfer and CPU conformity checks on the existing instance. Training and GPU probes require explicit follow-up authorization; no new rental/provisioning.
+- Not authorized by this step: training, FFN GPU probes, any run beyond 250 updates per arm, the full token budget, a changed threshold, or a new GPU rental/provision.
+- User-reported allocation: Vast.ai instance `64575398`, one RTX 3090, `$0.2344/hour`; live read showed `running` with image tag `pytorch/pytorch:2.8.0-cuda12.8-cudnn9-devel`.
+- Access: WSL agent fingerprint matched the user-provided `SHA256:1rcC5PXPkGIpDNeYVsjBfnjWaKhevjNX+u+O+MPh1Ww`. SSH connected to the provider-returned `1.34.114.64:62565`; no private key was copied and agent forwarding was not enabled.
+- Training-side use remains unmeasured: the stack and device were inspected, but no training runtime, peak VRAM under training, or GPU-hours for the 250-update pair have been collected.
+- Remote root: `/workspace/miniple-relu2-cap50`. Source bundle HEAD `3f086a642a941c7a5bf896a67082886b1cc4eccb`; worktree patch SHA256 is the empty-file digest `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`. Source tarball SHA256: `7d325cb1b64ed49f58a8eacf9479bae651160ae09d8b05d5fe5392830b72f186`.
+- Data: the four training-stream hashes, metadata, data tokenizer/validation, and bundled frozen tokenizer/validation all passed the transferred SHA256 manifest. The 3B checkpoint was omitted because both arms start from random initialization. The remote container image digest was not available from the instance listing; only the image tag is recorded.
+- Environment measured during the preflight: uv 0.13.5; managed Python 3.12.15; PyTorch 2.8.0+cu128; CUDA runtime 12.8; FlashAttention 2.8.3.post1; Liger 0.8.4; RTX 3090 UUID `GPU-d160c5f5-3d16-e8ee-96c9-35826c09c0f9`, driver 610.57.04, 24,576 MiB VRAM. Provider listing reported 16 vCPUs; container quota was 1,536,000/100,000 (15.36 CPUs), while `nproc` exposed 128 host logical CPUs. At final inspection, 79 GiB disk was free and no GPU compute process or training output directory existed.
+- The preflight used `nvidia-smi` inventory, `torch.cuda.is_available()`, and a CPU-only FlashAttention import; no CUDA tensors, FFN probes, or training were run. The user's 250-update arms remain unstarted.
+- Local evidence copy: `runs/relu2_cap50_remote_preflight/`; its `SHA256SUMS` verifies all copied artifacts. Remote preflight logs remain under `runs/track_a_remote_preflight/`.
 - Output, diagnostic reports, logs and checkpoints stay under ignored `runs/` paths and are not committed.
 
 ## 11. Results
 
-No training or GPU runs were started in this task. Pilot measurements, GPU requirements, elapsed time, throughput, VRAM, CE, and run checkpoint hashes remain PENDING.
+No training or FFN GPU probes were started. Pilot update counts, throughput, validation CE, and run checkpoint hashes remain PENDING.
+
+Remote preflight on 2026-12-07 (Vast.ai instance `64575398`):
+
+- Source bundle and shared corpus were transferred to `/workspace/miniple-relu2-cap50`; the source tarball and all nine data/reference hash entries passed on the remote host. An initial manifest check was retried after correcting Windows CRLF line endings; the retry passed without data mismatches. The local verified copies are in `runs/relu2_cap50_remote_preflight/`.
+- `uv sync --locked --python 3.12` -> PASS with Python 3.12.15, Torch 2.8.0+cu128, FlashAttention 2.8.3.post1, and Liger 0.8.4.
+- `python3 scripts/check_starter.py` -> PASS.
+- `python scripts/verify_artifacts.py --checkpoints none` -> PASS; no checkpoint was downloaded.
+- `CUDA_VISIBLE_DEVICES='' python -m unittest discover -s tests -v` -> 38 tests, all PASS.
+- `CUDA_VISIBLE_DEVICES='' python train.py --data-dir data/ultrafineweb_3b --validate-data-only` -> PASS.
+- Final `nvidia-smi` check showed no compute processes; no training run directory was present. A first host-profile capture ended when a fresh SSH shell lacked `/root/.local/bin` on `PATH`; that partial file is preserved beside the successful retry profile in the evidence bundle.
 
 Preparation checks on 2026-12-07:
 
