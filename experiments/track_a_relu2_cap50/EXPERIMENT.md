@@ -4,7 +4,7 @@
 
 - Experiment ID: `track-a-relu2-cap50-pilot`
 - Date: 2026-12-07 (Europe/Rome)
-- Status: REMOTE PREFLIGHT COMPLETE; training and GPU probes await explicit user authorization
+- Status: PILOT AUTHORIZED; CUDA probes and matched 250-update runs in progress
 - Experiment branch: `madilardi/dev_relu2-clamp`
 - Base branch: `madilardi/dev`
 - Base commit SHA: `01d09ab612d637fa39cc48d17b1344519b886582`
@@ -12,7 +12,7 @@
 - Related task or specification: user request dated 2026-12-07; Track A
 - Experiment worktree: `C:\Users\adila\AppData\Local\Temp\relu2-cap50`
 - Initial primary workspace and base state: clean on `madilardi/dev`; local base matched `origin/madilardi/dev` (0 ahead, 0 behind); preserved
-- Authorization: the user authorized transfer of the experiment source and verified corpus plus remote conformity checks on the already-rented Vast.ai instance `64575398` at `$0.2344/hour`. The user explicitly instructed not to start training without further authorization. No training, FFN GPU probes, full-budget run, threshold change, new GPU provisioning/rental, checkpoint download, merge, or integration is authorized by this step.
+- Authorization: the user explicitly authorized CUDA probes and the matched stock/cap50 pilot on the already-rented Vast.ai instance `64575398` at `$0.2344/hour`, with the protocol's absolute stop at 250 updates per run. No full-budget run, threshold change, new GPU provisioning/rental, checkpoint download, merge, or integration is authorized.
 
 ## 1. Objective
 
@@ -147,21 +147,21 @@ For both panels (`0 1 2 3` and `100256 100257 100258 100259`), the probe records
 
 ## 10. Environment and resource limits
 
-- Authorized now: source/corpus transfer and CPU conformity checks on the existing instance. Training and GPU probes require explicit follow-up authorization; no new rental/provisioning.
-- Not authorized by this step: training, FFN GPU probes, any run beyond 250 updates per arm, the full token budget, a changed threshold, or a new GPU rental/provision.
+- Authorized now: matched initialization and update-250 CUDA probes plus one stock and one cap50 run, each stopped at update 250, on the existing single-GPU instance. No new rental/provisioning.
+- Not authorized: any run beyond 250 updates per arm, the full token budget, a changed threshold, checkpoint download, merge, or integration.
 - User-reported allocation: Vast.ai instance `64575398`, one RTX 3090, `$0.2344/hour`; live read showed `running` with image tag `pytorch/pytorch:2.8.0-cuda12.8-cudnn9-devel`.
 - Access: WSL agent fingerprint matched the user-provided `SHA256:1rcC5PXPkGIpDNeYVsjBfnjWaKhevjNX+u+O+MPh1Ww`. SSH connected to the provider-returned `1.34.114.64:62565`; no private key was copied and agent forwarding was not enabled.
 - Training-side use remains unmeasured: the stack and device were inspected, but no training runtime, peak VRAM under training, or GPU-hours for the 250-update pair have been collected.
 - Remote root: `/workspace/miniple-relu2-cap50`. Source bundle HEAD `3f086a642a941c7a5bf896a67082886b1cc4eccb`; worktree patch SHA256 is the empty-file digest `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`. Source tarball SHA256: `7d325cb1b64ed49f58a8eacf9479bae651160ae09d8b05d5fe5392830b72f186`.
 - Data: the four training-stream hashes, metadata, data tokenizer/validation, and bundled frozen tokenizer/validation all passed the transferred SHA256 manifest. The 3B checkpoint was omitted because both arms start from random initialization. The remote container image digest was not available from the instance listing; only the image tag is recorded.
 - Environment measured during the preflight: uv 0.13.5; managed Python 3.12.15; PyTorch 2.8.0+cu128; CUDA runtime 12.8; FlashAttention 2.8.3.post1; Liger 0.8.4; RTX 3090 UUID `GPU-d160c5f5-3d16-e8ee-96c9-35826c09c0f9`, driver 610.57.04, 24,576 MiB VRAM. Provider listing reported 16 vCPUs; container quota was 1,536,000/100,000 (15.36 CPUs), while `nproc` exposed 128 host logical CPUs. At final inspection, 79 GiB disk was free and no GPU compute process or training output directory existed.
-- The preflight used `nvidia-smi` inventory, `torch.cuda.is_available()`, and a CPU-only FlashAttention import; no CUDA tensors, FFN probes, or training were run. The user's 250-update arms remain unstarted.
+- The preflight used `nvidia-smi` inventory, `torch.cuda.is_available()`, and a CPU-only FlashAttention import. After the user's follow-up authorization, a fresh pre-run check found the allocated RTX 3090 idle (1 MiB used, 0% utilization, no compute process), the corpus present, and both pilot output directories absent. CUDA probes and the two bounded runs are now in progress.
 - Local evidence copy: `runs/relu2_cap50_remote_preflight/`; its `SHA256SUMS` verifies all copied artifacts. Remote preflight logs remain under `runs/track_a_remote_preflight/`.
 - Output, diagnostic reports, logs and checkpoints stay under ignored `runs/` paths and are not committed.
 
 ## 11. Results
 
-No training or FFN GPU probes were started. Pilot update counts, throughput, validation CE, and run checkpoint hashes remain PENDING.
+Pilot measurements are in progress. Update counts, throughput, validation CE, probe reports, checkpoint hashes, and final run status remain PENDING until verified from the remote artifacts.
 
 Remote preflight on 2026-12-07 (Vast.ai instance `64575398`):
 
