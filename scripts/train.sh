@@ -11,6 +11,13 @@ decay_tokens="${DECAY_TOKENS:-900000000}"
 mix_start_tokens="${MIX_START_TOKENS:-1500000000}"
 warmup_tokens="${WARMUP_TOKENS:-10000000}"
 stop_args=()
+experiment_args=()
+if [[ -n "${EXPERIMENT_ID:-}" ]]; then
+  experiment_args=(--experiment-id "$EXPERIMENT_ID" --ple-mode "${PLE_MODE:-stock}")
+elif [[ "${PLE_MODE:-stock}" != stock ]]; then
+  echo "PLE_MODE split/bigram requires EXPERIMENT_ID" >&2
+  exit 2
+fi
 end_status=complete
 if [[ -n "${STOP_AFTER_UPDATES:-}" ]]; then
   if [[ ! "$STOP_AFTER_UPDATES" =~ ^0*[1-9][0-9]*$ ]]; then
@@ -78,5 +85,5 @@ printf '%s\n' training >"$out_dir/status"
   --sampled-softmax pr360 --full-softmax-at-decay \
   --compile --compile-mode max-autotune-no-cudagraphs \
   --log-interval 10 --eval-interval 250 --eval-sequences 128 --save-interval 1000 --seed 1337 \
-  "${stop_args[@]}" "$@" 2>&1 | tee -a "$out_dir/train.log"
+  "${experiment_args[@]}" "${stop_args[@]}" "$@" 2>&1 | tee -a "$out_dir/train.log"
 printf '%s\n' "$end_status" >"$out_dir/status"
