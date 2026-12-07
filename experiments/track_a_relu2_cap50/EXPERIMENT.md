@@ -4,7 +4,7 @@
 
 - Experiment ID: `track-a-relu2-cap50-pilot`
 - Date: 2026-12-07 (Europe/Rome)
-- Status: STOCK COMPLETE; cap50 run in progress
+- Status: PILOT COMPLETE; EXPLORATORY ONLY
 - Experiment branch: `madilardi/dev_relu2-clamp`
 - Base branch: `madilardi/dev`
 - Base commit SHA: `01d09ab612d637fa39cc48d17b1344519b886582`
@@ -147,29 +147,35 @@ For both panels (`0 1 2 3` and `100256 100257 100258 100259`), the probe records
 
 ## 10. Environment and resource limits
 
-- Authorized now: matched initialization and update-250 CUDA probes plus one stock and one cap50 run, each stopped at update 250, on the existing single-GPU instance. No new rental/provisioning.
+- Authorized and completed: matched initialization and update-250 CUDA probes plus one stock and one cap50 run, each stopped at update 250, on the existing single-GPU instance. No new rental/provisioning.
 - Not authorized: any run beyond 250 updates per arm, the full token budget, a changed threshold, checkpoint download, merge, or integration.
 - User-reported allocation: Vast.ai instance `64575398`, one RTX 3090, `$0.2344/hour`; live read showed `running` with image tag `pytorch/pytorch:2.8.0-cuda12.8-cudnn9-devel`.
 - Access: WSL agent fingerprint matched the user-provided `SHA256:1rcC5PXPkGIpDNeYVsjBfnjWaKhevjNX+u+O+MPh1Ww`. SSH connected to the provider-returned `1.34.114.64:62565`; no private key was copied and agent forwarding was not enabled.
-- Training-side use remains unmeasured: the stack and device were inspected, but no training runtime, peak VRAM under training, or GPU-hours for the 250-update pair have been collected.
+- Training processes ran for 34.076 min (stock, including cold compile, evaluation and save) and 29.893 min (cap50, including its compile, evaluation and save): 63.969 min total on one GPU. Probe durations and total instance billing time were not separately measured. The instance remains running at `$0.2344/hour`; after the last probe there were no other compute processes. No change was made to power settings and no other jobs were stopped.
 - Remote root: `/workspace/miniple-relu2-cap50`. Source bundle HEAD `3f086a642a941c7a5bf896a67082886b1cc4eccb`; worktree patch SHA256 is the empty-file digest `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`. Source tarball SHA256: `7d325cb1b64ed49f58a8eacf9479bae651160ae09d8b05d5fe5392830b72f186`.
 - Data: the four training-stream hashes, metadata, data tokenizer/validation, and bundled frozen tokenizer/validation all passed the transferred SHA256 manifest. The 3B checkpoint was omitted because both arms start from random initialization. The remote container image digest was not available from the instance listing; only the image tag is recorded.
-- Environment measured during the preflight: uv 0.13.5; managed Python 3.12.15; PyTorch 2.8.0+cu128; CUDA runtime 12.8; FlashAttention 2.8.3.post1; Liger 0.8.4; RTX 3090 UUID `GPU-d160c5f5-3d16-e8ee-96c9-35826c09c0f9`, driver 610.57.04, 24,576 MiB VRAM. Provider listing reported 16 vCPUs; container quota was 1,536,000/100,000 (15.36 CPUs), while `nproc` exposed 128 host logical CPUs. At final inspection, 79 GiB disk was free and no GPU compute process or training output directory existed.
-- The preflight used `nvidia-smi` inventory, `torch.cuda.is_available()`, and a CPU-only FlashAttention import. After the user's follow-up authorization, a fresh pre-run check found the allocated RTX 3090 idle (1 MiB used, 0% utilization, no compute process), the corpus present, and both pilot output directories absent. Initialization probes completed; the stock arm is paused at update 250 with its checkpoint probe complete; cap50 is in progress.
+- Environment measured during the preflight: uv 0.13.5; managed Python 3.12.15; PyTorch 2.8.0+cu128; CUDA runtime 12.8; FlashAttention 2.8.3.post1; Liger 0.8.4; RTX 3090 UUID `GPU-d160c5f5-3d16-e8ee-96c9-35826c09c0f9`, driver 610.57.04, 24,576 MiB VRAM. Provider listing reported 16 vCPUs; container quota was 1,536,000/100,000 (15.36 CPUs), while `nproc` exposed 128 host logical CPUs. At the final preflight inspection, 79 GiB disk was free and no GPU compute process or training output directory existed.
+- The preflight used `nvidia-smi` inventory, `torch.cuda.is_available()`, and a CPU-only FlashAttention import. After authorization, the pre-run check found the RTX 3090 idle (1 MiB used, 0% utilization, no compute process), the corpus present, and both pilot output directories absent. Both arms are now paused at update 250, and all four BF16 CUDA probes completed. A few Triton autotune candidates reported resource-limit errors and were skipped by Inductor; compilation and both runs completed without a CUDA OOM or non-finite value.
 - Local evidence copy: `runs/relu2_cap50_remote_preflight/`; its `SHA256SUMS` verifies all copied artifacts. Remote preflight logs remain under `runs/track_a_remote_preflight/`.
 - Output, diagnostic reports, logs and checkpoints stay under ignored `runs/` paths and are not committed.
 
 ## 11. Results
 
-Stock arm (`runs/relu2_cap50_stock_s1337`):
+Both runs used seed 1337, the same data fingerprint/sampler schedule and 163,840 tokens per update, with 146,496,016 parameters. Each stopped at exactly 250 updates (40,960,000 target-token exposures) and ran full-vocabulary frozen validation over 128 × 2048 targets.
 
-- Status: `paused` at exactly 250 updates; 40,960,000 target-token exposures; full-vocabulary frozen validation ran over 128 sequences.
-- Update-250 training loss: 5.1163; pre-clipping grad norm: 0.34; final validation CE: 5.436930641531944 nats; perplexity: 229.73595817716037.
-- Stable logged throughput: 24,650 tokens/s; peak memory: 19.17 GiB allocated / 19.39 GiB reserved. Total start-to-pause wall time was about 34m05s, including cold compilation/autotuning, validation and checkpointing; the first-step throughput includes compilation and is not used as the steady rate.
-- Checkpoint SHA256: `f1d55441671a4034fe25b51b8dd74ae461432d4989583080fb6f7ab3af52c3e8`.
-- Matched BF16 CUDA FFN checkpoint probe completed on both fixed panels; report SHA256: `1fe0c3400d1c0e55a5885730126fb00884ef22d01d21574b84a7cf95d9f96e52`.
+| Variant | Status | Update-250 train loss / pre-clip grad norm | Frozen validation CE / PPL | Mean logged throughput at steps 10–250 | Peak allocated / reserved VRAM | Start-to-pause wall time |
+|---|---|---:|---:|---:|---:|---:|
+| stock | `paused` | 5.116255 / 0.343529 | 5.436931 / 229.735958 | 24,647 tokens/s | 19.170 / 19.393 GiB | 34.076 min |
+| cap50 | `paused` | 5.116733 / 0.360877 | 5.434013 / 229.066565 | 24,509 tokens/s | 19.172 / 19.471 GiB | 29.893 min |
 
-Initialization probes completed for stock and cap50 in BF16 on both fixed panels. The cap50 training arm and its update-250 validation, checkpoint and probe remain PENDING.
+- Candidate minus stock validation CE: **−0.002918 nat**. This is far below the preregistered 0.10-nat regression stop threshold and is too small, with one seed and 250 updates, to establish a quality benefit.
+- Logged throughput averaged across update windows from step 10 onward; cap50 was about 0.56% lower. The first stock run paid the cold compile/autotune cost while cap50 followed it with a warm compiler cache, so start-to-pause times are not a matched speed comparison.
+- Checkpoint SHA256: stock `f1d55441671a4034fe25b51b8dd74ae461432d4989583080fb6f7ab3af52c3e8`; cap50 `ad53d502dca9c32766d94b390eee7ba7e005294e730a19da681ebceb1f2f516b`.
+- BF16 CUDA probes used identical rows and token hashes in both panels. Initialization reports (stock/cap50) had no values above 50 in layers 15–18 and identical measured activations from the matched seed. At update 250, the report reconstructs **pre-cap** ReLU² values; it does not report the effective post-cap tensor. Layer 15 had no values above 50 in either arm. Across layers 16–18 and both panels, the maximum pre-cap fraction above 50 was 3.81e-6 (stock) and 4.73e-6 (cap50); relative activation L2 removed by cap 50 ranged 0.0033–0.0297 (stock) and 0.0020–0.0357 (cap50). Counterfactual local `fc2` relative L2 changes ranged 0.0035–0.0308 and 0.0019–0.0374, respectively. Directions vary by layer/panel, so these tail diagnostics do not establish an overall reduction or training benefit.
+- Probe report SHA256: stock init `1ad54c6e1df12dda4087cbfde691fca9dc22f4aba70ce71f8f0a0d204321707e`, cap50 init `4ee94a91968e99f9bfb4902795fcc83f014c357f8a41c0aa1e9058902046bd27`, stock update 250 `1fe0c3400d1c0e55a5885730126fb00884ef22d01d21574b84a7cf95d9f96e52`, cap50 update 250 `60289dc76244d6544f3a3aecbed4b6b7e03fd99b6f644ba3db1cbfbeec132c67`.
+- The remote artifact manifest passed for every run file; the copied checkpoint hashes also passed locally. The complete local evidence is under `runs/relu2_cap50_stock_s1337/`, `runs/relu2_cap50_cap50_s1337/`, with `runs/relu2_cap50_checkpoint_hashes.sha256` and `runs/relu2_cap50_remote_preflight/relu2_cap50_pilot_artifacts.sha256`.
+
+Conclusion: the pilot demonstrated that both variants train stably through the bounded screen and checkpoint correctly. Cap50 validation CE is marginally lower in this single pair, while the probe summaries show no consistent directional change in pre-cap tails across panels. The evidence is **inconclusive about learning quality** and does not justify a full-budget claim. The 2,999,910,400-token matched Track A comparison remains unstarted and requires a separate decision.
 
 Remote preflight on 2026-12-07 (Vast.ai instance `64575398`):
 
@@ -191,7 +197,7 @@ Preparation checks on 2026-12-07:
 
 ## 12. Interpretation and decision
 
-The existing FP32 forward measurements justify testing the mechanism but do not show training benefit. The 250-update comparison can reveal implementation correctness, an early catastrophic regression, and whether the targeted forward statistics respond; it cannot establish final learning quality or replace the full-token Track A comparison. After the pilot, retain negative/inconclusive evidence and decide whether to authorize the matched full-budget study. Do not claim a Track A win without the frozen final CE comparison against the same-data stock control and the protocol's remaining evidence.
+The existing FP32 forward measurements justified testing the mechanism but did not show training benefit. This 250-update pair found no stability failure or material CE regression; the −0.002918-nat candidate difference is exploratory and cannot establish final learning quality. Retain the negative/inconclusive probe and one-seed evidence. The matched full-budget Track A comparison is still a separate, unauthorized decision. Do not claim a Track A win without the frozen final CE comparison against the same-data stock control and the protocol's remaining evidence.
 
 ## 13. References
 
