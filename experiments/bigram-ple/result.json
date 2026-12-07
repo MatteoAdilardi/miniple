@@ -114,7 +114,9 @@
     },
     {
       "check": "real CUDA/FlashAttention/compile/graph",
-      "status": "not executed; authorization/resource missing"
+      "status": "authorized but deferred pending user confirmation that the clamp job has finished and current resource/disk status and limits",
+      "target_instance": "64575398",
+      "test_scope": "two existing CUDA correctness tests only; no training or benchmark"
     }
   ],
   "limitations": [
@@ -124,7 +126,7 @@
     "CUDA kernel/compile/graph, full-corpus collision census and matched GPU resource estimates remain unverified."
   ],
   "readiness": {
-    "pilot": "conditional on host CPU test environment and authorized CUDA correctness checks",
+    "pilot": "conditional on the authorized CUDA correctness checks passing; execution is deferred pending user-confirmed clamp-job completion and current resource/disk limits",
     "full_runs": false,
     "cost_provider_approved": false,
     "rental_decision": "CONDITIONAL"
