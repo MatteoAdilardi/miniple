@@ -24,6 +24,8 @@ from validation_reference import (
     VALIDATION_TOKENS, verify_tokenizer_reference, verify_validation_reference,
 )
 
+LR_SCHEDULE_VARIANT = "cooldown_1_minus_sqrt_u"
+
 
 class MemmapTokenLoader:
     """Sequential low-overhead loader for packed uint16 token streams."""
@@ -280,7 +282,7 @@ def wsd_lr(
     base_lr: float,
     warmup_steps: int,
 ) -> float:
-    """Warmup -> Stable -> linear Decay to zero."""
+    """Warmup -> Stable -> 1-sqrt(u) cooldown to zero."""
     warmup_steps = max(1, int(warmup_steps))
 
     if step < warmup_steps:
@@ -289,13 +291,11 @@ def wsd_lr(
     if step < stage1_steps:
         return base_lr
 
-    decay_steps = max(1, total_steps - stage1_steps)
-    decay_index = step - stage1_steps
-    # First decay step is close to base_lr; final step reaches zero.
-    if decay_steps == 1:
+    decay_steps = total_steps - stage1_steps
+    if decay_steps <= 1:
         return 0.0
-    frac = min(1.0, decay_index / (decay_steps - 1))
-    return base_lr * (1.0 - frac)
+    u = min(1.0, max(0.0, (step - stage1_steps) / (decay_steps - 1)))
+    return base_lr * (1.0 - math.sqrt(u))
 
 
 def save_checkpoint(
@@ -633,6 +633,7 @@ def main():
         )
 
     schedule = {
+        "lr_schedule_variant": LR_SCHEDULE_VARIANT,
         "data_fingerprint": data_fingerprint,
         "micro_batch": args.micro_batch,
         "grad_accum": args.grad_accum,
@@ -702,6 +703,8 @@ def main():
             scaler.load_state_dict(ckpt["scaler"])
         ckpt_schedule = ckpt.get("schedule")
         if ckpt_schedule is not None:
+            if ckpt_schedule.get("lr_schedule_variant", "stock_linear") != LR_SCHEDULE_VARIANT:
+                raise ValueError("Resume learning-rate schedule mismatch")
             if ckpt_schedule.get("dtype", str(dtype)) != str(dtype):
                 raise ValueError("Resume dtype mismatch; keep --dtype unchanged")
             if ckpt_schedule.get("data_fingerprint") not in {None, data_fingerprint}:
@@ -893,7 +896,11 @@ def main():
             )
             log_metrics(args.out_dir, "train", step=step + 1, tokens=processed,
                         stage=stage, loss=avg_loss, averaged_steps=recent_steps,
+                        loss_definition="mean training objective per optimizer update; sampled or full-vocabulary according to candidate_min/max",
+                        lr_schedule_variant=LR_SCHEDULE_VARIANT,
+                        cooldown_u=(min(1.0, max(0.0, (step - stage1_steps) / max(1, total_steps - stage1_steps - 1))) if step >= stage1_steps else None),
                         lr=lr, grad_norm=float(grad_norm), tokens_per_second=tok_s,
+                        optimizer_group_lrs=[float(group["lr"]) for group in optimizer.param_groups],
                         candidate_min=p_min, candidate_max=p_max,
                         **{"muon_lr": optimizer.param_groups[0]["lr"],
                            **optimizer.diagnostics()})

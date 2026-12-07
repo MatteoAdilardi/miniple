@@ -1,6 +1,7 @@
 """Small CPU checks for the validation protocol; no model/data download is needed."""
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 import tempfile
@@ -15,7 +16,23 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 import evaluate_loss
 from model import MiniPLE, MiniPLEConfig
-from train import MemmapTokenLoader, evaluate
+from train import MemmapTokenLoader, evaluate, wsd_lr
+
+
+class LearningRateScheduleTests(unittest.TestCase):
+    def test_sqrt_cooldown_endpoints_monotonicity_and_stock_prefix(self):
+        for total, stable in ((8, 4), (13, 7)):
+            values = [wsd_lr(s, total, stable, 1.0, 2) for s in range(total + 2)]
+            self.assertEqual(values[:stable], [wsd_lr(s, total, stable, 1.0, 2) for s in range(stable)])
+            self.assertEqual(values[stable], 1.0)
+            self.assertAlmostEqual(values[stable + (total-stable-1)//2], 1-math.sqrt(((total-stable-1)//2)/(total-stable-1)))
+            self.assertEqual(values[total-1], 0.0)
+            self.assertEqual(values[total], 0.0)
+            self.assertTrue(all(math.isfinite(x) for x in values))
+            self.assertTrue(all(a >= b for a,b in zip(values[stable:], values[stable+1:])))
+            self.assertEqual(values[stable-1], 1.0)
+        self.assertEqual(wsd_lr(3, 5, 4, 1.0, 2), 1.0)
+        self.assertEqual(wsd_lr(4, 5, 4, 1.0, 2), 0.0)
 
 
 class ValidationContractTests(unittest.TestCase):
