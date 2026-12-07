@@ -128,7 +128,7 @@ None authorized. Retain this branch/worktree, do not push, merge, cherry-pick or
 - This record is authoritative. PROPOSAL.md and REPORT.md apply the repository templates; result.json is a compatible preparation-status result with training/evaluation fields unmeasured.
 - External evidence directory contains parameters.jsonl, starter.log, artifacts.log, data-preflight.log, unittest logs, collisions logs and train-prefix*/collisions.json plus SQLite counts. Sanitized sample totals and source-file hashes are recorded in REPORT.md.
 - Final delivery records exact local commits, full-suite count and final source checks. baselines/, uv.lock and repository instructions remain unchanged. Primary checkout and base ref must remain at their initial state.
-- Review: primary-agent code review and two simplification passes; no independent worker or model substitution. Fixed findings include explicit SQLite close on Windows, real serialized optimizer roundtrip (avoids shared live state in the test), exposure accounting across checkpoint-only frontiers, memory peak capture before reset and mixed-candidate loss-window labels. No generic diagnostics framework, periodic collision hooks, new dependencies or speculative hash options were added.
+- Review: primary-agent self-review and simplification checks; no independent reviewer or worker review was performed. Fixed findings include explicit SQLite close on Windows, real serialized optimizer roundtrip (avoids shared live state in the test), exposure accounting across checkpoint-only frontiers, memory peak capture before reset and mixed-candidate loss-window labels. No generic diagnostics framework, periodic collision hooks, new dependencies or speculative hash options were added.
 
 
 ### Final delivery verification
@@ -136,3 +136,4 @@ Implementation/test commit: b7e4ba9502951c97445147326961be6db35051a5. Bigram-spe
 
 ### Concurrent activity observed at final Git inspection
 The primary checkout remains clean at the unchanged base SHA. Outside this task, the final worktree inventory now also contains madilardi/dev_cooldown-1-sqrt at C:/Users/adila/AppData/Local/Temp/miniple-cooldown-1-sqrt, based at 01d09ab612d637fa39cc48d17b1344519b886582. The existing clamp worktree HEAD is now c62b9010eec53903e73cf1921dd4805f2681d6d0 rather than its initial 3f086a642a941c7a5bf896a67082886b1cc4eccb. This agent issued no write, commit, switch or integration command in either worktree. These observations are concurrent external activity, not changes made by Bigram preparation; they were preserved without intervention.
+
