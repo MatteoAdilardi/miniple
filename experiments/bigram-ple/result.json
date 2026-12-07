@@ -94,12 +94,19 @@
     },
     {
       "check": "full installed suite",
-      "status": "environment_error",
+      "status": "windows_environment_error_resolved_by_linux_recheck",
       "total": 49,
       "passed": 46,
       "skipped_cuda": 2,
       "errors": 1,
-      "error": "unchanged Windows symlink creation test: WinError 1314"
+      "error": "unchanged Windows symlink creation test: WinError 1314",
+      "linux_recheck": {
+        "module": "test_verify_artifacts.py",
+        "tests": 3,
+        "passed": 3,
+        "symlink_escape_protection": "passed"
+      },
+      "note": "All CPU checks pass across Windows and Ubuntu WSL; full suite not run as one Linux command because WSL lacks PyTorch."
     },
     {
       "check": "benchmark CLI import/help with HF offline flags",
@@ -112,9 +119,9 @@
   ],
   "limitations": [
     "No training/pilot/GPU/provider calls; no measured quality or GPU resource estimate.",
-    "Full suite has an unchanged WinError 1314 symlink privilege error.",
     "CUDA kernel/compile/graph and corpus-wide collisions remain unverified.",
-    "No matched stock control or full-run/retention budget has been approved."
+    "No matched stock control or full-run/retention budget has been approved.",
+    "CUDA kernel/compile/graph, full-corpus collision census and matched GPU resource estimates remain unverified."
   ],
   "readiness": {
     "pilot": "conditional on host CPU test environment and authorized CUDA correctness checks",
