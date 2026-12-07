@@ -4,7 +4,7 @@
 
 - Experiment ID: `track-a-relu2-cap50-pilot`
 - Date: 2026-12-07 (Europe/Rome)
-- Status: PLANNED; no training or GPU work has run in this task
+- Status: BLOCKED pending usable SSH authentication and an explicit total compute cap; no training or GPU work has run in this task
 - Experiment branch: `madilardi/dev_relu2-clamp`
 - Base branch: `madilardi/dev`
 - Base commit SHA: `01d09ab612d637fa39cc48d17b1344519b886582`
@@ -12,11 +12,11 @@
 - Related task or specification: user request dated 2026-12-07; Track A
 - Experiment worktree: `C:\Users\adila\AppData\Local\Temp\relu2-cap50`
 - Initial primary workspace and base state: clean on `madilardi/dev`; local base matched `origin/madilardi/dev` (0 ahead, 0 behind); preserved
-- Authorization: prepare the local experiment branch, implementation, tests, and protocol. No training, CUDA, data/checkpoint downloads, GPU provisioning/rental, external services, wiki edits, commit, push, merge, or integration.
+- Authorization: the user's 2026-12-07 handoff explicitly requests this agent to execute the stock and cap50 pilot, each capped at 250 updates, on the user's already-rented GPU. The user identified Vast.ai instance `64575398` at `$0.2344/hour`. No full-budget run, threshold change, new GPU provisioning/rental, checkpoint/data downloads, merge, or integration is authorized. Execution is pending usable SSH authentication and a total GPU-hour or cost cap.
 
 ## 1. Objective
 
-Prepare a reproducible matched stock-versus-cap-50 pilot that can determine whether bounding positive FFN ReLU² outputs reduces the observed extremes and whether the early learning signal warrants a full Track A comparison.
+Execute a reproducible matched stock-versus-cap-50 pilot that can determine whether bounding positive FFN ReLU² outputs reduces the observed extremes and whether the early learning signal warrants a full Track A comparison.
 
 ## 2. Motivation
 
@@ -89,7 +89,7 @@ Applying `min(ReLU(x) ** 2, 50)` after the square will bound the positive activa
 
 ## 8. Configuration and reproduction
 
-The commands below assume the repository's documented Linux/NVIDIA environment, an already prepared and validated corpus, and an allocated single GPU. Run from the experiment worktree root. Set `DATA_DIR` to the one shared corpus directory (default: `data/ultrafineweb_3b`); the current task does not run them. The corpus is not copied into this worktree.
+The commands below assume the repository's documented Linux/NVIDIA environment, an already prepared and validated corpus, and the user's allocated single GPU. Run from the experiment worktree root. Set `DATA_DIR` to the one shared corpus directory (default: `data/ultrafineweb_3b`); the corpus is not copied into this worktree. Execution is currently blocked pending SSH authentication and a total compute cap.
 
 ```bash
 # Set this to the existing prepared corpus on the execution host if it is outside the worktree.
@@ -147,9 +147,11 @@ For both panels (`0 1 2 3` and `100256 100257 100258 100259`), the probe records
 
 ## 10. Environment and resource limits
 
-- Authorized now: local code/document/test preparation and CPU-only checks.
-- Not authorized now: training, CUDA, GPU use, GPU rental/provisioning, downloads, network access, or external services.
-- GPU requirement for the later pilot: the documented single RTX 3090 24 GB environment, exclusive allocation and compatible course stack (Python 3.12, PyTorch 2.8/CUDA 12.8, FlashAttention 2.8.3.post1, Liger 0.8.4). Runtime, memory headroom, and GPU-hours for this 250-update pair are not measured here.
+- Authorized now: execute one stock run and one cap50 run on the user's existing Vast.ai instance, with an absolute 250-update stop for each; no new rental/provisioning.
+- Not authorized: any run beyond 250 updates per arm, the full token budget, a changed threshold, or a new GPU rental/provision.
+- User-reported allocation: Vast.ai instance `64575398`, one RTX 3090, `$0.2344/hour`. Vast.ai read returned status `running` and image `pytorch/pytorch:2.8.0-cuda12.8-cudnn9-devel`.
+- Access check: SSH to `ssh3.vast.ai:35758` returned `Permission denied (publickey)`; `ssh-add -l` reported no available agent. No password was requested or used. Read-only `vastai execute 64575398 'ls -la /workspace'` returned HTTP 400 because that command is available only on stopped instances, so no remote files were inspected. The user's total GPU-hour/cost cap remains unspecified. No training/CUDA process has been started.
+- GPU/software requirement: the documented single RTX 3090 24 GB with Python 3.12, PyTorch 2.8/CUDA 12.8, FlashAttention 2.8.3.post1, and Liger 0.8.4. Runtime, memory headroom, and GPU-hours for this 250-update pair remain unverified.
 - Output, diagnostic reports, logs and checkpoints stay under ignored `runs/` paths and are not committed.
 
 ## 11. Results
