@@ -42,6 +42,7 @@ class ValidationContractTests(unittest.TestCase):
                 self.assertAlmostEqual(actual, expected, places=5)
                 self.assertEqual(loader.state_dict(), old_state)
                 self.assertTrue(model.training)
+                loader.tokens._mmap.close()
 
     def test_frozen_tokenizer_and_validation_are_checked(self):
         with tempfile.TemporaryDirectory() as directory:

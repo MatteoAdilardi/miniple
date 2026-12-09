@@ -1,16 +1,31 @@
 from __future__ import annotations
 
+import os
+import time
+
+# The launcher supplies a monotonic timestamp immediately before starting this process.
+PROCESS_STARTED_MONOTONIC = float(
+    os.environ.pop("MINIPLE_PROCESS_STARTED_MONOTONIC", str(time.monotonic()))
+)
+
 import argparse
 import contextlib
 from dataclasses import asdict
 import hashlib
+from importlib import metadata as importlib_metadata
 import json
 import math
 import os
+import platform
 from pathlib import Path
 import random
-import time
+import sys
 from typing import Any
+
+from track_c_runtime import (
+    TARGET_CE, RunTimer, is_target_reached, save_and_record_target, write_json_atomic,
+)
+from track_c_profiling import create_profiler, profile_region, set_record_regions
 
 import numpy as np
 import torch
@@ -83,19 +98,21 @@ class MemmapTokenLoader:
 
         # One contiguous read. Rows overlap by one boundary token so every target
         # is the true next token in the packed stream.
-        chunk = np.array(
-            self.tokens[self.pos : self.pos + need],
-            dtype=np.int64,
-            copy=True,
-        )
+        with profile_region("data.memmap_read_and_convert"):
+            chunk = np.array(
+                self.tokens[self.pos : self.pos + need],
+                dtype=np.int64,
+                copy=True,
+            )
         self.pos += batch_size * self.seq_len
 
         # The packed stream lets us form B independent T-token rows without a
         # Python loop: y is simply x shifted by one token in the flat stream.
-        chunk_cpu = torch.from_numpy(chunk)
-        if self.device.type == "cuda":
-            chunk_cpu = chunk_cpu.pin_memory()
-        chunk_device = chunk_cpu.to(self.device, non_blocking=True)
+        with profile_region("data.cpu_to_device"):
+            chunk_cpu = torch.from_numpy(chunk)
+            if self.device.type == "cuda":
+                chunk_cpu = chunk_cpu.pin_memory()
+            chunk_device = chunk_cpu.to(self.device, non_blocking=True)
         x = chunk_device[:-1].view(batch_size, self.seq_len)
         y = chunk_device[1:].view(batch_size, self.seq_len)
         if return_cpu_targets:
@@ -215,9 +232,22 @@ def parse_args():
         default="max-autotune-no-cudagraphs",
     )
     p.add_argument("--grad-checkpointing", action="store_true")
+    p.add_argument("--ple-mode", choices=["packed", "layerwise"], default=None,
+                   help="PLE memory path; defaults to packed, and must match a resumed checkpoint")
     p.add_argument("--ce-chunk-size", type=int, default=2048)
     p.add_argument("--device", default="auto", help="auto, cuda, mps, cpu, cuda:0, ...")
     p.add_argument("--dtype", choices=["auto", "bf16", "fp16", "fp32"], default="auto")
+
+    p.add_argument("--profile", action="store_true",
+                   help="Capture a bounded CPU/CUDA PyTorch Profiler trace")
+    p.add_argument("--profile-dir", type=Path, default=None)
+    p.add_argument("--profile-wait", type=int, default=1)
+    p.add_argument("--profile-warmup", type=int, default=1)
+    p.add_argument("--profile-active", type=int, default=2)
+    p.add_argument("--profile-repeat", type=int, default=1)
+    p.add_argument("--profile-record-shapes", action="store_true")
+    p.add_argument("--profile-memory", action="store_true")
+    p.add_argument("--profile-stack", action="store_true")
 
     p.add_argument("--seed", type=int, default=1337)
     p.add_argument("--resume", type=Path, default=None)
@@ -307,7 +337,11 @@ def save_checkpoint(
     args,
     schedule: dict[str, Any],
     scaler,
+    *,
+    run_timing: dict[str, float] | None = None,
+    qualification: dict[str, Any] | None = None,
 ):
+    save_started = time.monotonic()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "model": model.state_dict(),
@@ -322,14 +356,55 @@ def save_checkpoint(
         "numpy_rng": np.random.get_state(),
         "python_rng": random.getstate(),
     }
+    if run_timing is not None:
+        payload["run_timing"] = run_timing
+    if qualification is not None:
+        payload["qualification"] = qualification
     if torch.cuda.is_available():
         payload["cuda_rng"] = torch.cuda.get_rng_state_all()
     if next(model.parameters()).device.type == "mps":
         payload["mps_rng"] = torch.mps.get_rng_state()
 
     tmp = path.with_suffix(path.suffix + ".tmp")
-    torch.save(payload, tmp)
-    os.replace(tmp, path)
+    with profile_region("checkpoint.serialize"):
+        torch.save(payload, tmp)
+    with profile_region("checkpoint.atomic_replace"):
+        os.replace(tmp, path)
+    if run_timing is not None:
+        persisted_timing = dict(run_timing)
+        persisted_timing["cumulative_active_seconds"] += time.monotonic() - save_started
+        write_json_atomic(path.with_suffix(path.suffix + ".timing.json"), {
+            "step": step,
+            "checkpoint_size_bytes": path.stat().st_size,
+            "run_timing": persisted_timing,
+        })
+
+
+def environment_manifest(device: torch.device) -> dict[str, Any]:
+    optional_packages = {}
+    for package in ("flash-attn", "triton", "liger-kernel"):
+        try:
+            optional_packages[package] = importlib_metadata.version(package)
+        except importlib_metadata.PackageNotFoundError:
+            optional_packages[package] = None
+    gpu = None
+    if device.type == "cuda":
+        properties = torch.cuda.get_device_properties(device)
+        gpu = {
+            "name": properties.name,
+            "total_memory_bytes": properties.total_memory,
+            "capability": list(torch.cuda.get_device_capability(device)),
+        }
+    return {
+        "platform": platform.platform(),
+        "python": sys.version.split()[0],
+        "torch": torch.__version__,
+        "cuda_runtime": torch.version.cuda,
+        "cuda_available": torch.cuda.is_available(),
+        "device": str(device),
+        "gpu": gpu,
+        "optional_packages": optional_packages,
+    }
 
 
 def compile_training_model(raw_model: MiniPLE, mode: str) -> MiniPLE:
@@ -353,9 +428,11 @@ def evaluate(model, loader: MemmapTokenLoader, sequences: int, device, dtype):
     try:
         while remaining > 0:
             take = min(remaining, loader.batch_size)
-            x, y = loader.next_batch(batch_size=take)
+            with profile_region("validation.data_loading"):
+                x, y = loader.next_batch(batch_size=take)
             with autocast_context(device, dtype):
-                loss = model(x, y)
+                with profile_region("validation.forward_loss"):
+                    loss = model(x, y)
             weighted_loss += float(loss.detach()) * take
             seen += take
             remaining -= take
@@ -474,6 +551,7 @@ def log_metrics(out_dir: Path, event: str, **values) -> None:
 
 def main():
     args = parse_args()
+    set_record_regions(getattr(args, "profile", False))
     meta = load_metadata(args.data_dir)
     validate_prepared_data(args.data_dir, meta)
     if args.validate_data_only:
@@ -509,16 +587,33 @@ def main():
 
     prepared_files = meta.get("files", {})
     ckpt = None
+    previous_active_seconds = 0.0
     if args.resume is not None:
         # Check optimizer format before constructing the model.
         ckpt = torch.load(args.resume, map_location="cpu", weights_only=False)
+        if ckpt.get("qualification") is not None:
+            raise ValueError("This checkpoint already reached the Track C target")
+        previous_active_seconds = float(
+            ckpt.get("run_timing", {}).get("cumulative_active_seconds", 0.0)
+        )
+        timing_path = args.resume.with_suffix(args.resume.suffix + ".timing.json")
+        if timing_path.exists():
+            timing_record = json.loads(timing_path.read_text(encoding="utf-8"))
+            if (timing_record.get("step") == ckpt.get("step")
+                    and timing_record.get("checkpoint_size_bytes") == args.resume.stat().st_size):
+                previous_active_seconds = float(
+                    timing_record["run_timing"]["cumulative_active_seconds"]
+                )
         if ckpt.get("optimizer", {}).get("muon_version") != 1:
             raise ValueError("Resume requires a MuonAdamW v1 checkpoint")
         cfg = MiniPLEConfig.from_checkpoint(ckpt["model_config"])
         if cfg.vocab_size != vocab_size or cfg.max_seq_len != args.seq_len:
             raise ValueError("Resume vocabulary/context mismatch; keep data and --seq-len unchanged")
+        if args.ple_mode is not None and args.ple_mode != cfg.ple_mode:
+            raise ValueError("Resume PLE mode mismatch; keep --ple-mode unchanged")
     else:
         cfg = MiniPLEConfig(vocab_size=vocab_size, max_seq_len=args.seq_len)
+        cfg.ple_mode = args.ple_mode or "packed"
 
     tokens_per_step = args.micro_batch * args.seq_len * args.grad_accum
     if stage1_tokens < tokens_per_step or decay_tokens < tokens_per_step:
@@ -766,6 +861,8 @@ def main():
         del ckpt
         print(f"resumed from {args.resume} at optimizer step {start_step}")
 
+    run_timer = RunTimer(PROCESS_STARTED_MONOTONIC, previous_active_seconds)
+
     model = raw_model
     if args.compile:
         print(f"compiling model with torch.compile(mode={args.compile_mode!r}) ...")
@@ -784,8 +881,30 @@ def main():
     window_start = time.perf_counter()
     log_metrics(args.out_dir, "start", step=start_step, total_steps=total_steps,
                 resume=str(args.resume) if args.resume else None,
+                previous_active_seconds=previous_active_seconds,
                 args={k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
                 model_config=asdict(cfg), schedule=schedule)
+
+    profiler = create_profiler(
+        enabled=args.profile,
+        device=device,
+        output_dir=args.profile_dir or (args.out_dir / "profiler"),
+        wait=args.profile_wait,
+        warmup=args.profile_warmup,
+        active=args.profile_active,
+        repeat=args.profile_repeat,
+        record_shapes=args.profile_record_shapes,
+        profile_memory=args.profile_memory,
+        with_stack=args.profile_stack,
+    )
+    if profiler is not None:
+        profiler.start()
+
+    def timing_state():
+        return {
+            "cumulative_active_seconds": run_timer.elapsed(),
+            "process_elapsed_seconds": run_timer.process_elapsed(),
+        }
 
     for step in range(start_step, total_steps):
         pause = step + 1 == args.stop_after_updates
@@ -828,9 +947,10 @@ def main():
         for _ in range(args.grad_accum):
             if requested_p:
                 x, y, cpu_targets = active_loader.next_batch(return_cpu_targets=True)
-                candidates_np, target_pos_np, actual_p = sampled_builder.build(
-                    requested_p, cpu_targets
-                )
+                with profile_region("loss.candidate_builder"):
+                    candidates_np, target_pos_np, actual_p = sampled_builder.build(
+                        requested_p, cpu_targets
+                    )
                 actual_candidate_counts.append(actual_p)
                 if candidates_np is not None:
                     candidates = torch.from_numpy(candidates_np)
@@ -853,16 +973,19 @@ def main():
                 with autocast_context(device, dtype):
                     loss = model(x, y) / args.grad_accum
             loss_accum.add_(loss.detach().float())
-            scaler.scale(loss).backward()
+            with profile_region("training.backward"):
+                scaler.scale(loss).backward()
 
-        scaler.unscale_(optimizer)
-        grad_norm = torch.nn.utils.clip_grad_norm_(
-            raw_model.parameters(), args.grad_clip, foreach=(device.type == "cuda"),
-            error_if_nonfinite=True,
-        )
-        scaler.step(optimizer)
-        scaler.update()
-        optimizer.zero_grad(set_to_none=True)
+        with profile_region("training.gradient_clip"):
+            scaler.unscale_(optimizer)
+            grad_norm = torch.nn.utils.clip_grad_norm_(
+                raw_model.parameters(), args.grad_clip, foreach=(device.type == "cuda"),
+                error_if_nonfinite=True,
+            )
+        with profile_region("training.optimizer_step"):
+            scaler.step(optimizer)
+            scaler.update()
+            optimizer.zero_grad(set_to_none=True)
 
         recent_loss.add_(loss_accum)
         recent_steps += 1
@@ -875,8 +998,12 @@ def main():
             tok_s = window_tokens / max(elapsed, 1e-9)
             avg_loss = float((recent_loss / max(1, recent_steps)).item())
             mem = ""
+            peak_allocated_bytes = peak_reserved_bytes = None
             if device.type == "cuda":
-                mem = f" | peak {torch.cuda.max_memory_allocated()/2**30:.2f} GiB"
+                peak_allocated_bytes = torch.cuda.max_memory_allocated()
+                peak_reserved_bytes = torch.cuda.max_memory_reserved()
+                mem = (f" | peak allocated {peak_allocated_bytes/2**30:.2f} GiB"
+                       f" / reserved {peak_reserved_bytes/2**30:.2f} GiB")
                 torch.cuda.reset_peak_memory_stats()
             processed = (step + 1) * tokens_per_step
             p_min = min(actual_candidate_counts)
@@ -894,6 +1021,9 @@ def main():
             log_metrics(args.out_dir, "train", step=step + 1, tokens=processed,
                         stage=stage, loss=avg_loss, averaged_steps=recent_steps,
                         lr=lr, grad_norm=float(grad_norm), tokens_per_second=tok_s,
+                        step_window_seconds=elapsed,
+                        peak_allocated_bytes=peak_allocated_bytes,
+                        peak_reserved_bytes=peak_reserved_bytes,
                         candidate_min=p_min, candidate_max=p_max,
                         **{"muon_lr": optimizer.param_groups[0]["lr"],
                            **optimizer.diagnostics()})
@@ -904,12 +1034,59 @@ def main():
 
         if (args.eval_interval > 0 and (step + 1) % args.eval_interval == 0) or step + 1 == total_steps:
             # Avoid compiling a second train/eval graph and a partial-batch graph.
-            val_loss = evaluate(raw_model, val_loader, args.eval_sequences, device, dtype)
+            with profile_region("validation.full_vocabulary"):
+                val_loss = evaluate(raw_model, val_loader, args.eval_sequences, device, dtype)
             print(f"  validation L2 loss: {val_loss:.4f} | ppl {math.exp(min(val_loss, 20)):.2f}")
             log_metrics(args.out_dir, "validation", step=step + 1,
                         tokens=(step + 1) * tokens_per_step, loss=val_loss,
                         perplexity=math.exp(min(val_loss, 20)),
-                        sequences=args.eval_sequences, full_vocabulary=True)
+                        sequences=args.eval_sequences, full_vocabulary=True,
+                        target_ce=TARGET_CE)
+
+            if is_target_reached(val_loss):
+                target_path = args.out_dir / "target.pt"
+                result_path = args.out_dir / "target.json"
+                if target_path.exists() or result_path.exists():
+                    raise FileExistsError(
+                        f"Target artifact already exists in {args.out_dir}; inspect it before resuming"
+                    )
+                tokens = (step + 1) * tokens_per_step
+                qualification = {
+                    "target_ce": TARGET_CE,
+                    "validation_ce": float(val_loss),
+                    "tokens": tokens,
+                    "optimizer_step": step + 1,
+                    "dataset_fingerprint": data_fingerprint,
+                    "model_config": asdict(raw_model.cfg),
+                    "environment": environment_manifest(device),
+                    "elapsed_seconds_before_checkpoint_save": run_timer.elapsed(),
+                }
+                states = all_loader_states(
+                    stage1_loader, decay_l3_loader, decay_l2_loader, val_loader, sampled_builder
+                )
+
+                def save_target(path):
+                    save_checkpoint(
+                        path, raw_model, optimizer, step, states, args, schedule, scaler,
+                        run_timing=timing_state(), qualification=qualification,
+                    )
+
+                result = save_and_record_target(
+                    save_target, target_path, result_path, qualification,
+                    elapsed=run_timer.elapsed,
+                    process_elapsed=run_timer.process_elapsed,
+                    checkpoint_sha256=sha256_file,
+                )
+                log_metrics(args.out_dir, "target_reached", **result)
+                print(
+                    f"saved first qualifying checkpoint: {target_path} | "
+                    f"CE {val_loss:.15f} | {result['time_to_target_seconds']:.3f}s"
+                )
+                if profiler is not None:
+                    profiler.step()
+                    profiler.stop()
+                set_record_regions(False)
+                return
 
         if step + 1 == mix_start_steps and mix_start_steps < stage1_steps:
             branch_path = args.out_dir / "mix_start.pt"
@@ -917,6 +1094,7 @@ def main():
                 branch_path, raw_model, optimizer, step,
                 all_loader_states(stage1_loader, decay_l3_loader, decay_l2_loader, val_loader, sampled_builder),
                 args, schedule, scaler,
+                run_timing=timing_state(),
             )
             print(f"saved data-mixture branch checkpoint: {branch_path}")
 
@@ -932,6 +1110,7 @@ def main():
                 args,
                 schedule,
                 scaler,
+                run_timing=timing_state(),
             )
             print(f"saved common stage-1 branch checkpoint: {branch_path}")
 
@@ -940,19 +1119,33 @@ def main():
             states = all_loader_states(
                 stage1_loader, decay_l3_loader, decay_l2_loader, val_loader, sampled_builder
             )
-            save_checkpoint(latest, raw_model, optimizer, step, states, args, schedule, scaler)
+            save_checkpoint(latest, raw_model, optimizer, step, states, args, schedule, scaler,
+                            run_timing=timing_state())
             if pause:
                 log_metrics(args.out_dir, "paused", step=step + 1,
                             tokens=(step + 1) * tokens_per_step, checkpoint=str(latest))
                 print(f"paused after {step + 1:,} updates; resume from {latest}")
+                if profiler is not None:
+                    profiler.step()
+                    profiler.stop()
+                set_record_regions(False)
                 return
+
+        if profiler is not None:
+            profiler.step()
 
     states = all_loader_states(stage1_loader, decay_l3_loader, decay_l2_loader, val_loader, sampled_builder)
     final_path = args.out_dir / "final_l3_mix.pt"
-    save_checkpoint(final_path, raw_model, optimizer, total_steps - 1, states, args, schedule, scaler)
+    save_checkpoint(final_path, raw_model, optimizer, total_steps - 1, states, args, schedule, scaler,
+                    run_timing=timing_state())
     print(f"saved {final_path}")
     log_metrics(args.out_dir, "complete", step=total_steps,
-                tokens=total_steps * tokens_per_step, checkpoint=str(final_path))
+                tokens=total_steps * tokens_per_step, checkpoint=str(final_path),
+                target_reached=False, target_ce=TARGET_CE,
+                cumulative_active_seconds=run_timer.elapsed())
+    if profiler is not None:
+        profiler.stop()
+    set_record_regions(False)
 
 
 if __name__ == "__main__":

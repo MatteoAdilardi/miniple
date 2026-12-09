@@ -15,6 +15,7 @@ from attention_sinks import (
     flash_attention_with_sink,
     sdpa_attention_with_sink,
 )
+from track_c_profiling import profile_region
 
 try:
     from liger_kernel.transformers import LigerFusedLinearCrossEntropyLoss
@@ -45,6 +46,7 @@ class MiniPLEConfig:
 
     # Gemma-4-inspired per-layer token memory.
     ple_dim: int = 64
+    ple_mode: str = "packed"
 
     dropout: float = 0.0
     rope_base: float = 10_000.0
@@ -98,6 +100,8 @@ class MiniPLEConfig:
             raise ValueError("attn_backend must be one of: auto, flash, sdpa")
         if self.loss_backend not in {"auto", "torch", "liger", "chunked"}:
             raise ValueError("loss_backend must be one of: auto, torch, liger, chunked")
+        if self.ple_mode not in {"packed", "layerwise"}:
+            raise ValueError("ple_mode must be one of: packed, layerwise")
 
 
 class RotaryEmbedding(nn.Module):
@@ -171,10 +175,12 @@ class GQAAttention(nn.Module):
     def forward(self, x: torch.Tensor, local_mask: Optional[torch.Tensor],
                 kv_cache=None, cache_lengths=None) -> torch.Tensor:
         b, t, _ = x.shape
-        h = self.norm(x)
+        with profile_region("attention.input_norm"):
+            h = self.norm(x)
 
         # FlashAttention native layout: [B, T, H, D].
-        qkv = self.qkv_proj(h)
+        with profile_region("attention.qkv_projection"):
+            qkv = self.qkv_proj(h)
         q, k, v = qkv.split(
             (self.q_width, self.kv_width, self.kv_width), dim=-1
         )
@@ -183,15 +189,17 @@ class GQAAttention(nn.Module):
         v = v.view(b, t, self.cfg.n_kv_heads, self.cfg.head_dim)
 
         # Older RMSNorm implementations can promote activations with FP32 weights.
-        q = self.q_norm(q).to(v.dtype)
-        k = self.k_norm(k).to(v.dtype)
+        with profile_region("attention.qk_norm"):
+            q = self.q_norm(q).to(v.dtype)
+            k = self.k_norm(k).to(v.dtype)
         if kv_cache is not None:
-            out = cached_attention_with_sink(
-                q, k, v, kv_cache[0], kv_cache[1], cache_lengths, self.sink_logits,
-                window_left=self.cfg.local_window - 1 if self.is_local else -1,
-                rotary_cos=self.rope.cos if self.rope is not None else None,
-                rotary_sin=self.rope.sin if self.rope is not None else None,
-            )
+            with profile_region("attention.cached_attention"):
+                out = cached_attention_with_sink(
+                    q, k, v, kv_cache[0], kv_cache[1], cache_lengths, self.sink_logits,
+                    window_left=self.cfg.local_window - 1 if self.is_local else -1,
+                    rotary_cos=self.rope.cos if self.rope is not None else None,
+                    rotary_sin=self.rope.sin if self.rope is not None else None,
+                )
             return self.out_proj(out.reshape(b, t, self.q_width))
 
         if self.rope is not None:
@@ -202,7 +210,8 @@ class GQAAttention(nn.Module):
             # FlashAttention supports GQA without physically duplicating K/V heads.
             window = (self.cfg.local_window - 1, 0) if self.is_local else (-1, -1)
             dropout_p = self.cfg.dropout if self.training else 0.0
-            out = flash_attention_with_sink(q, k, v, self.sink_logits, dropout_p, window[0])
+            with profile_region("attention.flash_attention_with_sink"):
+                out = flash_attention_with_sink(q, k, v, self.sink_logits, dropout_p, window[0])
             out = out.reshape(b, t, self.q_width)
         else:
             # Portable SDPA fallback. K/V expansion is less memory-efficient than the
@@ -213,14 +222,16 @@ class GQAAttention(nn.Module):
 
             if self.is_local and local_mask is None:
                 raise RuntimeError("local attention requires local_mask on SDPA fallback")
-            out = sdpa_attention_with_sink(
-                q_sdpa, k_sdpa, v_sdpa, self.sink_logits,
-                mask=local_mask if self.is_local else None,
-                dropout_p=self.cfg.dropout if self.training else 0.0,
-            )
+            with profile_region("attention.sdpa_with_sink"):
+                out = sdpa_attention_with_sink(
+                    q_sdpa, k_sdpa, v_sdpa, self.sink_logits,
+                    mask=local_mask if self.is_local else None,
+                    dropout_p=self.cfg.dropout if self.training else 0.0,
+                )
             out = out.transpose(1, 2).contiguous().view(b, t, self.q_width)
 
-        return self.out_proj(out)
+        with profile_region("attention.output_projection"):
+            return self.out_proj(out)
 
 
 class ReLU2MLP(nn.Module):
@@ -231,9 +242,10 @@ class ReLU2MLP(nn.Module):
         self.fc2 = nn.Linear(cfg.d_ff, cfg.d_model, bias=False)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        h = self.fc1(self.norm(x))
-        h = F.relu(h).square()
-        return self.fc2(h)
+        with profile_region("model.feed_forward"):
+            h = self.fc1(self.norm(x))
+            h = F.relu(h).square()
+            return self.fc2(h)
 
 
 class PLEInjection(nn.Module):
@@ -247,10 +259,11 @@ class PLEInjection(nn.Module):
         self.out_norm = nn.RMSNorm(cfg.d_model, eps=cfg.rms_eps)
 
     def forward(self, x: torch.Tensor, ple: torch.Tensor) -> torch.Tensor:
-        ple = self.ple_norm(ple)
-        gate = F.gelu(self.gate(x), approximate="tanh")
-        update = self.out_proj(gate * ple)
-        return self.out_norm(update)
+        with profile_region("model.ple_injection"):
+            ple = self.ple_norm(ple)
+            gate = F.gelu(self.gate(x), approximate="tanh")
+            update = self.out_proj(gate * ple)
+            return self.out_norm(update)
 
 
 class MiniPLEBlock(nn.Module):
@@ -359,6 +372,24 @@ class MiniPLE(nn.Module):
         )
         return (static + contextual) * (1.0 / math.sqrt(2.0))
 
+    def _build_ple_layerwise(self, input_ids: torch.Tensor, token_emb: torch.Tensor):
+        """Yield one PLE layer at a time to avoid packed sequence-wide temporaries."""
+        b, t = input_ids.shape
+        contextual_input = self.ple_context_norm(token_emb)
+        scale = 1.0 / math.sqrt(2.0)
+        for layer in range(self.cfg.n_layers):
+            start = layer * self.cfg.ple_dim
+            end = start + self.cfg.ple_dim
+            with profile_region(f"model.ple_layer_{layer}"):
+                static = F.embedding(
+                    input_ids, self.ple_embedding.weight[:, start:end]
+                ).to(dtype=token_emb.dtype)
+                contextual = F.linear(
+                    contextual_input, self.ple_context_proj.weight[start:end]
+                ).view(b, t, self.cfg.ple_dim)
+                layer_ple = (static + contextual) * scale
+            yield layer_ple
+
     def _decoder(self, input_ids: torch.Tensor, kv_cache=None, cache_lengths=None) -> torch.Tensor:
         _, t = input_ids.shape
         if t > self.cfg.max_seq_len:
@@ -366,18 +397,24 @@ class MiniPLE(nn.Module):
                 f"sequence length {t} exceeds max_seq_len={self.cfg.max_seq_len}"
             )
 
-        token_emb = self._cast_embedding_activation(self.token_embedding(input_ids))
+        with profile_region("model.token_embedding"):
+            token_emb = self._cast_embedding_activation(self.token_embedding(input_ids))
         x = token_emb * math.sqrt(self.cfg.d_model)
-        # Split once so backward assembles layer gradients together.
-        layer_ples = self._build_ple(input_ids, token_emb).unbind(dim=2)
+        if self.cfg.ple_mode == "packed":
+            # Split once so backward assembles layer gradients together.
+            with profile_region("model.ple_construction"):
+                layer_ples = self._build_ple(input_ids, token_emb).unbind(dim=2)
+        else:
+            layer_ples = self._build_ple_layerwise(input_ids, token_emb)
         mask = self.local_mask[:t, :t]
 
         for index, (block, layer_ple) in enumerate(zip(self.blocks, layer_ples)):
             if self.cfg.gradient_checkpointing and self.training:
                 x = checkpoint(block, x, layer_ple, mask, use_reentrant=False)
             else:
-                x = block(x, layer_ple, mask,
-                          kv_cache[index] if kv_cache is not None else None, cache_lengths)
+                with profile_region(f"model.block_{index}"):
+                    x = block(x, layer_ple, mask,
+                              kv_cache[index] if kv_cache is not None else None, cache_lengths)
 
         hidden = self.final_norm(x).to(x.dtype)
         if cache_lengths is not None:
@@ -509,15 +546,18 @@ class MiniPLE(nn.Module):
                     raise ValueError("sampled_targets must have one label per hidden row")
                 # Gather candidate rows from the tied input/output embedding.
                 # Keep the temporary small while gradients scatter to FP32 weights.
-                sampled_weight = self.token_embedding.weight.index_select(
-                    0, sampled_candidates
-                )
-                if hidden.dtype in {torch.float16, torch.bfloat16}:
-                    sampled_weight = sampled_weight.to(dtype=hidden.dtype)
-                loss = self._linear_ce(flat_h, flat_y, weight=sampled_weight)
+                with profile_region("loss.candidate_gather_and_cast"):
+                    sampled_weight = self.token_embedding.weight.index_select(
+                        0, sampled_candidates
+                    )
+                    if hidden.dtype in {torch.float16, torch.bfloat16}:
+                        sampled_weight = sampled_weight.to(dtype=hidden.dtype)
+                with profile_region("loss.linear_cross_entropy"):
+                    loss = self._linear_ce(flat_h, flat_y, weight=sampled_weight)
             else:
                 flat_y = targets.reshape(-1)
-                loss = self._linear_ce(flat_h, flat_y)
+                with profile_region("loss.linear_cross_entropy"):
+                    loss = self._linear_ce(flat_h, flat_y)
             if not return_logits:
                 return loss
 

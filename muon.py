@@ -10,6 +10,7 @@ import math
 
 import torch
 from torch import nn
+from track_c_profiling import profile_region
 
 
 def orthogonalize(matrix: torch.Tensor, steps: int) -> torch.Tensor:
@@ -34,14 +35,15 @@ def update_bucket(weights, gradients, buffers, lr, beta, weight_decay, ns_steps)
     Lists contain disjoint logical matrix views of a single shape. Parameters
     and FP32 momentum remain in their original storage for v1 checkpoints.
     """
-    torch._foreach_lerp_(buffers, gradients, 1.0 - beta)
-    directions = torch.stack(torch._foreach_lerp(gradients, buffers, beta))
-    updates = orthogonalize(directions, ns_steps)
-    scale = 0.2 * math.sqrt(max(weights[0].shape))
-    torch._foreach_mul_(weights, 1.0 - lr * weight_decay)
-    deltas = updates.float() * (-lr * scale)
-    torch._foreach_add_(weights, list(deltas.unbind(0)))
-    return updates
+    with profile_region("optimizer.muon_update_bucket"):
+        torch._foreach_lerp_(buffers, gradients, 1.0 - beta)
+        directions = torch.stack(torch._foreach_lerp(gradients, buffers, beta))
+        updates = orthogonalize(directions, ns_steps)
+        scale = 0.2 * math.sqrt(max(weights[0].shape))
+        torch._foreach_mul_(weights, 1.0 - lr * weight_decay)
+        deltas = updates.float() * (-lr * scale)
+        torch._foreach_add_(weights, list(deltas.unbind(0)))
+        return updates
 
 
 class MuonAdamW(torch.optim.Optimizer):
@@ -159,15 +161,17 @@ class MuonAdamW(torch.optim.Optimizer):
             # Optional unused parameters must not create new compiled list-length
             # specializations or receive momentum/weight-decay updates.
             kernel = self._update_bucket if len(active) == len(bucket) else update_bucket
-            updates = kernel(weights, gradients, buffers, self._lr,
-                             group["momentum"], group["weight_decay"], group["ns_steps"])
+            with profile_region("optimizer.muon"):
+                updates = kernel(weights, gradients, buffers, self._lr,
+                                 group["momentum"], group["weight_decay"], group["ns_steps"])
             if self.record_diagnostics:
                 scale = 0.2 * math.sqrt(max(weights[0].shape))
                 update_squares.append(updates.float().square().sum() * scale**2)
                 weight_squares.extend(w.square().sum() for w in weights)
                 count += sum(w.numel() for w in weights)
         # The outer optimizer is unscaled/checked by GradScaler before this call.
-        self.adamw.step()
+        with profile_region("optimizer.adamw"):
+            self.adamw.step()
         self._diagnostics = {}
         if count:
             self._diagnostics = {

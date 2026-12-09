@@ -90,6 +90,12 @@ class TrainingPauseTests(unittest.TestCase):
                 self.assertFalse(latest.with_suffix(".pt.tmp").exists())
                 saved = read(latest)
                 self.assertEqual(saved["step"], 1)
+                timing_record = json.loads(latest.with_suffix(".pt.timing.json").read_text())
+                self.assertEqual(timing_record["step"], saved["step"])
+                self.assertEqual(timing_record["checkpoint_size_bytes"], latest.stat().st_size)
+                self.assertGreaterEqual(timing_record["run_timing"]["cumulative_active_seconds"],
+                                        saved["run_timing"]["cumulative_active_seconds"])
+                paused_active_seconds = timing_record["run_timing"]["cumulative_active_seconds"]
                 self.assertEqual(saved["schedule"]["total_steps"], 6)
                 self.assertGreater(saved["loader_states"]["sampled_softmax"]["sweep_offset"], 0)
                 self.assertEqual(events(split)[-1]["tokens"], 32)
@@ -107,6 +113,9 @@ class TrainingPauseTests(unittest.TestCase):
             self.assertEqual([(e["step"], e["loss"]) for e in events(split) if e["event"] == "validation"],
                              [(e["step"], e["loss"]) for e in events(full) if e["event"] == "validation"])
             expected, actual = read(full / final_name), read(split / final_name)
+            self.assertGreaterEqual(
+                actual["run_timing"]["cumulative_active_seconds"], paused_active_seconds
+            )
             self.assertEqual(actual["schedule"], expected["schedule"])
             self.assertEqual(actual["loader_states"], expected["loader_states"])
             for name, weight in expected["model"].items():

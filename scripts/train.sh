@@ -28,18 +28,27 @@ mkdir -p "$out_dir"
 exec 9>"$out_dir/job.lock"
 flock -n 9 || { echo "A job already owns $out_dir" >&2; exit 1; }
 resume=0
-if (( $# > 0 )); then
-  if (( $# == 2 )) && [[ "$1" == --resume ]]; then
-    resume=1
-    [[ -f "$2" ]] || { echo "Checkpoint not found: $2" >&2; exit 1; }
-  elif (( $# == 1 )) && [[ "$1" == --resume=* ]]; then
-    resume=1
-    [[ -f "${1#--resume=}" ]] || { echo "Checkpoint not found: ${1#--resume=}" >&2; exit 1; }
-  else
-    echo "Usage: GPU_ID=0 OUT_DIR=runs/my_run bash scripts/train.sh [--resume CHECKPOINT]" >&2
-    exit 2
-  fi
-fi
+train_extra_args=()
+while (( $# )); do
+  case "$1" in
+    --resume)
+      (( $# >= 2 )) || { echo "--resume requires a checkpoint path" >&2; exit 2; }
+      [[ -f "$2" ]] || { echo "Checkpoint not found: $2" >&2; exit 1; }
+      resume=1; train_extra_args+=("$1" "$2"); shift 2 ;;
+    --resume=*)
+      [[ -f "${1#--resume=}" ]] || { echo "Checkpoint not found: ${1#--resume=}" >&2; exit 1; }
+      resume=1; train_extra_args+=("$1"); shift ;;
+    --profile|--profile-record-shapes|--profile-memory|--profile-stack)
+      train_extra_args+=("$1"); shift ;;
+    --profile-dir|--profile-wait|--profile-warmup|--profile-active|--profile-repeat|--ple-mode)
+      (( $# >= 2 )) || { echo "$1 requires a value" >&2; exit 2; }
+      train_extra_args+=("$1" "$2"); shift 2 ;;
+    *)
+      echo "Unsupported trainer option: $1" >&2
+      echo "Usage: GPU_ID=0 OUT_DIR=runs/my_run bash scripts/train.sh [--resume CHECKPOINT] [--profile options] [--ple-mode packed|layerwise]" >&2
+      exit 2 ;;
+  esac
+done
 if (( ! resume )) && [[ -e "$out_dir/metrics.jsonl" || -e "$out_dir/latest.pt" ]]; then
   echo "Output directory already contains training. Use OUT_DIR for a fresh run or --resume PATH." >&2
   exit 1
@@ -69,6 +78,8 @@ while [[ -n "$(nvidia-smi -i "$gpu_id" --query-compute-apps=pid --format=csv,noh
   sleep 60
 done
 printf '%s\n' training >"$out_dir/status"
+process_started_monotonic="$("$python_bin" -c 'import time; print(time.monotonic())')"
+export MINIPLE_PROCESS_STARTED_MONOTONIC="$process_started_monotonic"
 "$python_bin" -u train.py --data-dir "$data_dir" --out-dir "$out_dir" \
   --stage1-tokens "$stage1_tokens" --decay-tokens "$decay_tokens" \
   --mix-start-tokens "$mix_start_tokens" \
@@ -78,5 +89,5 @@ printf '%s\n' training >"$out_dir/status"
   --sampled-softmax pr360 --full-softmax-at-decay \
   --compile --compile-mode max-autotune-no-cudagraphs \
   --log-interval 10 --eval-interval 250 --eval-sequences 128 --save-interval 1000 --seed 1337 \
-  "${stop_args[@]}" "$@" 2>&1 | tee -a "$out_dir/train.log"
+  "${stop_args[@]}" "${train_extra_args[@]}" 2>&1 | tee -a "$out_dir/train.log"
 printf '%s\n' "$end_status" >"$out_dir/status"

@@ -60,6 +60,7 @@ def main():
         bindir.mkdir(parents=True)
         (bindir / "python").write_text(
             f"#!{sys.executable}\nimport json, os, sys\n"
+            "if sys.argv[1:2] == ['-c']: print('1.0'); sys.exit(0)\n"
             "with open(os.environ['CALL_LOG'], 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
             "if '--validate-data-only' in sys.argv: sys.exit(int(os.environ.get('MOCK_VALIDATE_EXIT', '0')))\n"
             "if 'train.py' in sys.argv: sys.exit(int(os.environ.get('MOCK_TRAIN_EXIT', '0')))\n")

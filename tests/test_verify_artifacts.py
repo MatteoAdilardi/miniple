@@ -75,10 +75,14 @@ class ArtifactVerificationTests(unittest.TestCase):
                     verify_manifest(manifest, ["safe.bin"])
             outside = root / "outside.bin"
             outside.write_bytes(payload)
-            (base / "escape.bin").symlink_to(outside)
-            manifest.write_text(json.dumps({"safe.bin": record(payload), "escape.bin": record(payload)}))
-            with self.assertRaisesRegex(ValueError, "outside its manifest directory"):
-                verify_manifest(manifest, ["safe.bin"])
+            try:
+                (base / "escape.bin").symlink_to(outside)
+            except (OSError, NotImplementedError):
+                pass  # Windows without symlink privileges is covered by the traversal cases above.
+            else:
+                manifest.write_text(json.dumps({"safe.bin": record(payload), "escape.bin": record(payload)}))
+                with self.assertRaisesRegex(ValueError, "outside its manifest directory"):
+                    verify_manifest(manifest, ["safe.bin"])
             manifest.write_text(json.dumps({"safe.bin": record(payload), "missing.bin": {"bytes": -1, "sha256": "bad"}}))
             with self.assertRaisesRegex(ValueError, "Invalid byte count or SHA256"):
                 verify_manifest(manifest, ["safe.bin"])
