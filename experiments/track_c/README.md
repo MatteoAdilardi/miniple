@@ -18,7 +18,7 @@ No throughput, memory reduction, GPU correctness, CE improvement or time-to-targ
 
 ## RTX 3090 preflight
 
-Use the course environment and data setup instructions in `docs/SETUP.md`. No script below downloads the training corpus automatically or provisions paid compute.
+Use the course environment and data setup instructions in `docs/SETUP.md`. The benchmark scripts do not download data; `scripts/train.sh` prepares the corpus when its metadata is absent, so complete and validate data preparation before launching a run. No script provisions paid compute.
 
 ```bash
 python3 scripts/check_starter.py
@@ -36,7 +36,7 @@ Record the data metadata fingerprint and verify there is exactly one RTX 3090 be
 The official launcher keeps profiling disabled by default. To capture a bounded trace on a fresh output directory:
 
 ```bash
-GPU_ID=0 OUT_DIR=runs/track_c_baseline_profile bash scripts/train.sh \
+GPU_ID=0 OUT_DIR=runs/track_c_baseline_profile STOP_AFTER_UPDATES=10 bash scripts/train.sh \
   --profile --profile-dir runs/track_c_baseline_profile/profiler \
   --profile-wait 1 --profile-warmup 1 --profile-active 2 --profile-repeat 1
 ```
@@ -45,7 +45,7 @@ This diagnostic run includes profiler overhead and is not a performance timing r
 
 ## Component benchmarks
 
-The benchmark appends one JSON object per geometry to `--out`. Use a fresh results file for each experiment. `--tiny` is a reduced-model smoke mode only. Full-size runs should be isolated and started only after checking free VRAM and competing processes.
+The benchmark appends one JSON object per geometry to `--out`. Use a fresh results file for each experiment. The PLE mode benchmark runs the full decoder forward/backward to measure the end-to-end effect of the construction path; it is not an isolated PLE-kernel timing. `--tiny` is a reduced-model smoke mode only. Full-size runs should be isolated and started only after checking free VRAM and competing processes.
 
 ```bash
 python3 scripts/track_c/bench_components.py --component data \
