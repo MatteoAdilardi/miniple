@@ -4,9 +4,9 @@
 
 L’obiettivo era ridurre il tempo dal lancio del processo fino al completamento della prima validazione qualificante e al salvataggio del checkpoint, mantenendo il protocollo Track C: CE full-vocabulary `<= 3.0081611946225166`, massimo `2,999,910,400` token, modello scratch e singola RTX 3090.
 
-È stato creato un branch sperimentale isolato dal commit verificato di `madilardi/dev`. Ho ricostruito la configurazione effettiva del launcher, verificato l’architettura sul codice e contato i parametri istanziando il modello su CPU. Il controllo starter e la verifica degli artifact congelati sono passati. La suite unitaria ha avuto errori dipendenti dall’ambiente Windows/WSL, descritti sotto.
+È stato creato un branch sperimentale isolato dal commit verificato di `madilardi/dev`. Ho ricostruito la configurazione effettiva del launcher, verificato l’architettura sul codice e contato i parametri istanziando il modello su CPU. Il controllo starter e la verifica degli artifact congelati sono passati. La suite completa Windows passa dopo aver limitato i thread BLAS per stare nella memoria virtuale disponibile; un test CUDA è saltato perché il dispositivo non è disponibile.
 
-La macchina disponibile non espone una GPU CUDA (`torch.cuda.device_count() == 0`, `nvidia-smi` non disponibile), non ha FlashAttention, Triton o Liger installati nell’ambiente Windows ispezionato e disponeva di 1,20 GiB di RAM libera su 7,34 GiB. Il corpus ricostruito non è presente nel worktree. Non ho eseguito profiling GPU, training o benchmark. Non ho modificato codice di produzione e non esiste un confronto baseline/candidate. Di conseguenza il time-to-target, lo speedup e la riduzione di tempo Track C sono **non misurati**. L’esperimento è **BLOCKED**, non un risultato negativo né una validazione di un’ottimizzazione.
+La macchina disponibile non espone una GPU CUDA (`torch.cuda.device_count() == 0`, `nvidia-smi` non disponibile), non ha FlashAttention, Triton o Liger installati nell’ambiente Windows ispezionato e disponeva di 1,20 GiB di RAM libera su 7,34 GiB. Il corpus ricostruito non è presente nel worktree. Nella continuazione sono stati implementati timer/qualificazione, profiling opt-in, un percorso PLE layerwise disattivabile e benchmark componenti. Sono stati eseguiti test CPU mirati; l’ultima suite completa non è riuscita perché Windows non ha potuto caricare una DLL di PyTorch con la memoria virtuale disponibile. Non ho eseguito profiling CUDA, training o benchmark GPU. Di conseguenza il time-to-target, lo speedup e la riduzione di tempo Track C sono **non misurati**. Il Track C rimane **GPU_VALIDATION_PENDING**.
 
 ## Baseline Analysis
 
@@ -62,7 +62,11 @@ La mappatura seguente deriva dal codice, non da una misura hardware:
 
 ## Optimization Implementations
 
-Nessuna ottimizzazione è stata implementata. La condizione di selezione richiesta dal protocollo è profiling prima, poi un singolo intervento supportato da una quota di tempo misurata. In assenza di GPU, modificare PLE, loss, batch geometry, graph capture, data prefetch, optimizer o attention produrrebbe solo una proposta non verificata e potrebbe introdurre differenze numeriche o di data ordering.
+Sono stati aggiunti un percorso PLE layerwise opzionale (packed resta il default) e un harness per misurare componenti e geometrie sulla GPU. La variante preserva tabella, parametri, scaling e mapping dei layer; test CPU confrontano output, gradienti e aggiornamento optimizer su un modello ridotto. È un candidato, non una ottimizzazione prestazionale validata.
+
+La strumentazione opt-in aggiunge range PyTorch Profiler, durata step, peak allocated/reserved memory e profiling a finestra limitata. Il launcher fornisce al trainer un timestamp monotono campionato subito prima dello spawn; il timer così include l’inizializzazione del processo Python. I sidecar `.timing.json` registrano il tempo aggiornato dopo la serializzazione e il resume li legge solo se step e dimensione checkpoint corrispondono. Al primo CE qualificante salva prima `target.pt` e poi pubblica atomicamente `target.json` con hash e tempo rilevato dopo il salvataggio. I test CPU coprono soglia inclusiva, target mancato, errore di salvataggio e ripresa del timer. La policy di resume esclude l’inattività tra processi e lo dichiara nei metadati.
+
+Non sono stati aggiunti prefetch asincrono, kernel custom, né CUDA Graph training replay: senza test di ordering/resume o un dispositivo non è possibile validarli responsabilmente. Il benchmark supporta prove isolate PLE, loss, geometrie microbatch e loader/CandidateBuilder e scrive JSONL; i risultati CUDA sono pending. Il baseline resta `packed` e senza profiler.
 
 Priorità per una sessione successiva, dopo il controllo invariato:
 
@@ -77,7 +81,8 @@ Priorità per una sessione successiva, dopo il controllo invariato:
 |---|---:|---:|---:|---:|---:|---:|---:|---|
 | Storico 3B (riferimento non matched) | 3.0081611946225166 | 2.999.910.400 | N/A | N/A | N/A | 39.635,226 s storico, timer non monotono e non matched | N/A | Riferimento storico, non riprodotto |
 | Baseline ricostruita | N/A | N/A | N/A | N/A | N/A | N/A | N/A | Non eseguita: CUDA assente e corpus non preparato |
-| Candidate ottimizzata | N/A | N/A | N/A | N/A | N/A | N/A | N/A | Non implementata né eseguita |
+| Candidate PLE layerwise | N/A | N/A | N/A | N/A | N/A | N/A | N/A | CPU correctness test sul modello ridotto; GPU_VALIDATION_PENDING |
+| CPU data harness fixture | N/A | 16 token/iter (fixture) | NOT MEASURED | N/A | N/A | N/A | N/A | Smoke test funzionale, non performance rappresentativa |
 
 Il riferimento storico non è un controllo causale valido sul corpus ricostruito. Nessuno speedup ufficiale è calcolabile. Le visualizzazioni CE/token, CE/time, throughput, memoria, breakdown step, latency kernel, utilizzo GPU, ablation e Roofline sono **N/A — nessuna misura sperimentale disponibile**.
 
@@ -90,11 +95,11 @@ Non sono stati generati grafici sperimentali perché non esistono misure baselin
 - **Bottleneck principale:** non identificato; manca il profiling.
 - **Uso della GPU da parte del baseline:** il launcher richiede BF16, FlashAttention, Liger e compilation, ma non è verificato che fossero effettivamente attivi su un dispositivo durante questo lavoro.
 - **Componente con maggiore speedup:** nessuna misurata.
-- **Ottimizzazioni con beneficio o regressione:** nessuna provata.
+- **Ottimizzazioni con beneficio o regressione:** PLE layerwise è implementata e CPU-tested; prestazioni non misurate.
 - **Memory traffic, Tensor Core e overhead CPU/GPU:** non misurati.
 - **Convergenza e time-to-target:** non valutati perché non è stato eseguito training.
 - **Robustezza statistica:** nessun risultato candidato; il valore storico non sostituisce un matched control.
-- **Trasferibilità Track A:** eventuali ottimizzazioni che preservino matematica, data ordering e batch logical sarebbero riutilizzabili, ma non è stata validata alcuna.
+- **Trasferibilità Track A:** timer, profiling, benchmark harness e percorso layerwise sono riutilizzabili; il beneficio di quest’ultimo resta da misurare.
 - **Margini residui:** non quantificabili. I candidati sono PLE lookup/cast e loss backend, solo dopo profiling.
 
 ## Reproducibility
@@ -115,7 +120,8 @@ Non sono stati generati grafici sperimentali perché non esistono misure baselin
 - **Passato:** starter check in WSL; ha verificato 18 file Python, sintassi shell, default 3B, guard fresh/resume, riferimenti obbligatori e preflight.
 - **Passato:** manifest validation/tokenizer con `verify_artifacts.py --checkpoints none` (3 file).
 - **Passato:** istanziazione CPU e conteggio di 146.496.016 parametri.
-- **Windows:** 32 test passati; 2 errori ambientali: lock Windows sul memmap durante cleanup in `test_evaluate_loss` e privilegi symlink mancanti in `test_verify_artifacts`.
+- **Windows, corrente:** `$env:OPENBLAS_NUM_THREADS='1'; $env:OMP_NUM_THREADS='1'; $env:MKL_NUM_THREADS='1'; python -B -X utf8 -m unittest discover -s tests -v`: 52 passati, 1 CUDA test saltato, 0 falliti. Il limite di memoria virtuale era evitabile limitando i thread BLAS; i fixture memmap e symlink sono stati resi portabili.
+- PyTorch Profiler CPU ha emesso un log Kineto `gpuGetDeviceCount failed with code 35` perché non c’è GPU; la prova CPU ha comunque prodotto il trace.
 - **WSL:** 8 test passati; 5 moduli non importati perché NumPy non è installato nell’ambiente Linux. Nessun pacchetto è stato installato.
 - **Starter check diretto Windows:** la prima invocazione ha incontrato code page CP1252; ripetuta come UTF-8, ma `bash` delegato a WSL ha ricevuto `E_ACCESSDENIED`. L’esecuzione diretta successiva nel worktree WSL è passata.
 
@@ -124,13 +130,26 @@ Non sono stati generati grafici sperimentali perché non esistono misure baselin
 - Non disponibile una singola RTX 3090 o altra GPU; nessun risultato su hardware non ufficiale.
 - Nessuna allocazione concreta in GPU-hours/costo indicata; nessun compute remoto o servizio a pagamento usato.
 - Training data non ricostruito e relativo storage non valutato.
-- Suite completa non ha avuto un singolo pass pulito in un solo runtime: Windows e WSL hanno errori di piattaforma/dipendenze sopra documentati.
-- Nessun profiler, microbenchmark, controllo matched, pilot, run full, checkpoint, target crossing o ablation.
-- Nessun codice di produzione cambiato; nessun risultato di velocità o convergenza dichiarato.
-- Il report è limitato a ispezione del commit base e verifiche locali CPU/asset.
+- WSL non ha le dipendenze Python del progetto, ma la suite completa è stata eseguita con esito positivo nell’ambiente Windows esistente.
+- Nessun profiler CUDA, benchmark GPU, controllo matched, pilot, run full, checkpoint qualificante, target crossing o ablation.
+- Codice di produzione e test sono stati aggiornati per implementare timer/profiling/PLE; nessun risultato di velocità o convergenza dichiarato.
+- I test di integrazione del timer usano un modello/dataset sintetico CPU; non costituiscono un training Track C.
 
 ## Conclusions and Future Work
 
-La migliore configurazione **misurata** non esiste; il solo modello verificato è la configurazione stock istanziata su CPU per il conteggio dei parametri. Speedup e riduzione del tempo non misurati; target Track C non valutato.
+La migliore configurazione **prestazionale misurata** non esiste; sono invece CPU-tested timer, profiler CPU, PLE layerwise e JSONL data benchmark su fixture. Speedup e riduzione del tempo non misurati; target Track C non valutato.
 
-Per riaprire l’esperimento: predisporre un ambiente Linux CUDA con RTX 3090, confermare una specifica allocazione GPU-hours, preparare e fingerprintare il corpus, eseguire un controllo stock con timer monotono e checkpoint policy corretta, fare profiling diagnostico e scegliere una sola ottimizzazione dominante. Poi eseguire check numerici, benchmark matched e pilot prima di pianificare il run completo. Per Track A, riusare solo cambiamenti che superino i test di forward/gradient/update e preservino data ordering, token budget e loss.
+Per continuare: predisporre un ambiente Linux CUDA con RTX 3090, verificare corpus e risorse, eseguire i test e il profiling diagnostico descritti in `experiments/track_c/README.md`, selezionare una sola ottimizzazione sulla base delle misure, quindi eseguire baseline e candidate matched. Per Track A, riusare il percorso layerwise solo dopo correttezza e misure sulla GPU target.
+
+## Stato aggiornato degli interventi
+
+| Optimization | Implementation status | CPU correctness | GPU correctness | Performance | Evidence |
+|---|---|---|---|---|---|
+| Timer e checkpoint qualificante | IMPLEMENTED | CPU_TESTED | GPU_VALIDATION_PENDING | NOT MEASURED | `tests/test_track_c_runtime.py`; checkpoint scritto prima del record |
+| Profiler / record_function regions | IMPLEMENTED | CPU_TESTED | GPU_VALIDATION_PENDING | NOT MEASURED | `tests/test_track_c_profiling.py`; profilo CPU produce trace |
+| PLE layerwise vs packed | IMPLEMENTED, opt-in | CPU_TESTED | GPU_VALIDATION_PENDING | NOT MEASURED | `tests/test_ple_modes.py`; output/grad/update/count |
+| Loader + CandidateBuilder benchmark | IMPLEMENTED | CPU_TESTED | Non applicabile al benchmark CPU | NOT MEASURED | JSONL harness smoke su fixture |
+| Linear CE / microbatch / Muon benchmark | IMPLEMENTED | Data/optimizer smoke paths CPU tested | GPU_VALIDATION_PENDING | NOT MEASURED | `scripts/track_c/bench_components.py` |
+| Async prefetch, custom fusion, training CUDA Graph | PROPOSED | Not implemented | GPU_VALIDATION_PENDING | NOT MEASURED | Richiedono design e correttezza hardware-specifici |
+
+Comandi aggiornati e procedura RTX 3090: `experiments/track_c/README.md`. Nessun punteggio o velocità di training è derivato dai test del timer o dal fixture benchmark.
